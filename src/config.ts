@@ -1,0 +1,112 @@
+/**
+ * How the agent is set up: which sites may print through it, and on what. Kept in a small JSON
+ * file in the Windows user's local app data, written by `print-companion setup`.
+ */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { z } from 'zod';
+
+export const DEFAULT_PORT = 17777;
+/** Characters across an 80 mm roll in the printer's normal font. A 58 mm roll takes 32. */
+export const DEFAULT_COLUMNS = 48;
+
+/**
+ * A site as the browser names it when it asks to print: `https://app.example.com`. A star
+ * stands for any one name in front, `https://*.example.com`, so one setup serves every tenant of
+ * a deployment. Anything after the address (a path) is dropped.
+ */
+export function normalizeSite(raw: string): string | null {
+  const text = raw.trim();
+  const wildcard = text.match(/^(https?):\/\/\*\.([^/\s*]+)\/?$/i);
+  if (wildcard) {
+    const rest = normalizeSite(`${wildcard[1]}://${wildcard[2]}`);
+    return rest ? rest.replace('://', '://*.') : null;
+  }
+  try {
+    const url = new URL(text);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (url.username || url.password) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a page at `origin` may print. */
+export function siteAllowed(origin: string | null | undefined, sites: readonly string[]): boolean {
+  if (!origin || normalizeSite(origin) !== origin) return false;
+  const { protocol, host } = new URL(origin);
+  return sites.some((site) => {
+    if (!site.includes('://*.')) return site === origin;
+    const [scheme, suffix] = site.split('://*.') as [string, string];
+    if (protocol !== `${scheme}:` || !host.endsWith(`.${suffix}`)) return false;
+    // One name in front, not something deeper under it.
+    const name = host.slice(0, -(suffix.length + 1));
+    return name.length > 0 && !name.includes('.');
+  });
+}
+
+const site = z.string().transform((value, context) => {
+  const normal = normalizeSite(value);
+  if (!normal) context.addIssue({ code: 'custom', message: `"${value}" is not a site address, such as https://app.example.com` });
+  return normal ?? value;
+});
+
+export const printerConfig = z.discriminatedUnion('kind', [
+  /** A printer Windows knows, drawn through its driver: page printers and receipt printers with a driver. No name: the default printer. */
+  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1).optional() }),
+  /** A receipt printer on the network that takes ESC/POS on a raw port. */
+  z.object({
+    kind: z.literal('network'),
+    host: z.string().trim().min(1),
+    port: z.number().int().min(1).max(65535).default(9100),
+    columns: z.number().int().min(24).max(80).default(DEFAULT_COLUMNS),
+    cut: z.boolean().default(true),
+  }),
+  /** No printer: each job saved as a text file, to try the agent out or keep copies. */
+  z.object({ kind: z.literal('folder'), path: z.string().trim().min(1), columns: z.number().int().min(24).max(120).default(DEFAULT_COLUMNS) }),
+]);
+export type PrinterConfig = z.output<typeof printerConfig>;
+
+export const agentConfig = z.object({
+  port: z.number().int().min(1024).max(65535).default(DEFAULT_PORT),
+  sites: z.array(site).default([]),
+  printer: printerConfig.default({ kind: 'windows' }),
+});
+export type AgentConfig = z.output<typeof agentConfig>;
+export type AgentConfigInput = z.input<typeof agentConfig>;
+
+/** Where the setup is kept unless `--config` or `PRINT_COMPANION_CONFIG` says otherwise. */
+export function defaultConfigPath(): string {
+  const base = process.env.LOCALAPPDATA;
+  return base ? join(base, 'Print Companion', 'print-companion.json') : join(homedir(), '.print-companion', 'print-companion.json');
+}
+
+export class ConfigError extends Error {}
+
+/** The setup in a file; the defaults when there is no file yet. */
+export function readConfig(path: string): AgentConfig {
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch {
+    return agentConfig.parse({});
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new ConfigError(`${path} is not valid JSON. Fix it, or run setup again.`);
+  }
+  const parsed = agentConfig.safeParse(raw);
+  if (!parsed.success) throw new ConfigError(`${path}: ${parsed.error.issues.map((issue) => `${issue.path.join('.') || 'setup'}: ${issue.message}`).join('; ')}`);
+  return parsed.data;
+}
+
+export function writeConfig(path: string, config: AgentConfigInput): AgentConfig {
+  const parsed = agentConfig.parse(config);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${JSON.stringify(parsed, null, 2)}\n`);
+  return parsed;
+}

@@ -1,0 +1,6 @@
+node_modules/
+dist/
+# Trying it from the source
+dev-agent.json
+receipts/
+test/.scratch/

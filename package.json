@@ -1,0 +1,22 @@
+{
+  "name": "print-companion",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "Print Companion: a small program on a computer that lets the web apps allowed on it print at once on its printer, with no print dialog.",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "bun src/main.ts",
+    "package": "bun scripts/package.ts",
+    "release": "bun scripts/release.ts",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "typescript": "^7.0.2"
+  }
+}
