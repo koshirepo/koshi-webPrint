@@ -1,5 +1,5 @@
 /**
- * The printers the companion can print on. Each takes a job laid out as lines (a receipt), a
+ * The printers Koshi webPrint can print on. Each takes a job laid out as lines (a receipt), a
  * finished document (a PDF, a picture, a web page: see `documents.ts`) or the printer's own
  * commands (see `raw.ts`), and puts it on paper, or in a file. Each also says whether it can print
  * now (see `condition.ts`), and a receipt printer opens the cash drawer plugged into it.
@@ -42,7 +42,7 @@ export interface Printer {
   condition: () => Promise<PrinterCondition>;
 }
 
-/** Saves a note that the drawer would have opened: a folder has no drawer, but trying the companion out shows it. */
+/** Saves a note that the drawer would have opened: a folder has no drawer, but trying Koshi webPrint out shows it. */
 function noteDrawer(folder: string, drawer: DrawerConfig): void {
   mkdirSync(folder, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -75,7 +75,7 @@ export function printerFor(config: PrinterConfig): Printer {
         name,
         print: (job) => sendRaw(config.host, config.port, receiptBytes(job, config.columns, config.cut)),
         printDocument: async () => {
-          throw new PrintError('A receipt printer on the network prints receipts and slips only. Choose a printer for pages in Print Companion.');
+          throw new PrintError('A receipt printer on the network prints receipts and slips only. Choose a printer for pages in Koshi webPrint.');
         },
         printRaw: (job) => sendRaw(config.host, config.port, rawBytes(job)),
         escpos: true,
@@ -159,7 +159,7 @@ export function sendRaw(host: string, port: number, bytes: Uint8Array, timeoutMs
  * trying it out with a printer that writes files, such as Microsoft Print to PDF.
  */
 export async function printOnWindows(job: PrintedJob, printerName?: string, outFile?: string): Promise<void> {
-  const folder = mkdtempSync(join(tmpdir(), 'print-companion-job-'));
+  const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-job-'));
   const jobFile = join(folder, 'job.json');
   writeFileSync(jobFile, JSON.stringify(job));
   try {

@@ -1,7 +1,7 @@
-# Print Companion
+# Koshi webPrint
 
 A small Windows program that lets a web app print straight away, with no print dialog. The app
-hands a document to the companion on the same computer, and it prints at once on the printer
+hands a document to Koshi webPrint on the same computer, and it prints at once on the printer
 chosen there. Any web app can use it, installed or not as a PWA, once the person at the computer
 has allowed its site.
 
@@ -20,7 +20,7 @@ It prints:
 It also opens the **cash drawer** plugged into the receipt printer, and tells an app **how a
 printer is**: out of paper, cover open, offline, jobs waiting.
 
-Receipts, documents and labels each have their own printer, chosen on the companion's page, or
+Receipts, documents and labels each have their own printer, chosen on Koshi webPrint's page, or
 named by the app for a job:
 
 - **a printer on the computer**: any page printer (A4, A5), or a receipt or label printer that has
@@ -34,26 +34,26 @@ named by the app for a job:
 
 ## Setting up a computer
 
-1. Download [`print-companion-setup.exe`](https://github.com/koshirepo/print-companion/releases/latest/download/print-companion-setup.exe)
-   (a web app that uses the companion usually offers it), open it, and choose **Yes**. It installs
+1. Download [`koshi-webprint-setup.exe`](https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-setup.exe)
+   (a web app that uses Koshi webPrint usually offers it), open it, and choose **Yes**. It installs
    for this Windows user, with no administrator: in the Start menu, in Settings > Apps (to
    uninstall it), and starting at every sign-in. Its settings page opens.
    The program is not signed yet, so Windows may say it protected the computer: choose **More
    info**, then **Run anyway**.
-2. On the companion's page, choose the printer for receipts and the printer for pages (the same
+2. On Koshi webPrint's page, choose the printer for receipts and the printer for pages (the same
    one, unless you choose another), and print a test page on each. For a receipt printer on the
    computer, tick **It takes ESC/POS commands**; with a cash drawer, tick **A cash drawer is
    plugged into the receipt printer** and try **Open the cash drawer**. With a label printer,
    choose it and its language under **Printer for labels**, and print a test label. Each printer
    shows whether it is ready.
-3. In the web app, choose its **Connect** (or open the companion's page and add the app's address).
-   The companion's page asks whether that site may print: choose **Allow**. The browser may ask
+3. In the web app, choose its **Connect** (or open Koshi webPrint's page and add the app's address).
+   Koshi webPrint's page asks whether that site may print: choose **Allow**. The browser may ask
    whether the site may use devices on this computer or your network: allow it.
 
-The companion's page is always at `http://127.0.0.1:17777` on that computer, and in the Start menu
-as **Print Companion**: the printers, the sites that may print, and test pages. Its setup is kept in
-`%LOCALAPPDATA%\Print Companion\print-companion.json`, with a log of what was printed and refused in
-`print-companion.log` beside it.
+Koshi webPrint's page is always at `http://127.0.0.1:17777` on that computer, and in the Start menu
+as **Koshi webPrint**: the printers, the sites that may print, and test pages. Its setup is kept in
+`%LOCALAPPDATA%\Koshi webPrint\koshi-webprint.json`, with a log of what was printed and refused in
+`koshi-webprint.log` beside it.
 
 ### Installing on many computers
 
@@ -61,27 +61,27 @@ The same program installs without asking, from a command line or a deployment to
 (`--help` lists every option):
 
 ```powershell
-print-companion-setup.exe install --site https://app.example.com --printer "EPSON TM-T82" --escpos --drawer 2 | Out-Host
-print-companion-setup.exe install --site https://app.example.com --network 192.168.1.50 --columns 32 --page-printer "HP LaserJet" | Out-Host
-print-companion-setup.exe install --site https://app.example.com --label-network 192.168.1.60 --label-language zpl | Out-Host
+koshi-webprint-setup.exe install --site https://app.example.com --printer "EPSON TM-T82" --escpos --drawer 2 | Out-Host
+koshi-webprint-setup.exe install --site https://app.example.com --network 192.168.1.50 --columns 32 --page-printer "HP LaserJet" | Out-Host
+koshi-webprint-setup.exe install --site https://app.example.com --label-network 192.168.1.60 --label-language zpl | Out-Host
 ```
 
 `https://*.example.com` lets every subdomain of a site print, for a computer that several of an
 app's tenants share. Uninstall with
-`"%LOCALAPPDATA%\Programs\Print Companion\print-companion.exe" uninstall --quiet`.
+`"%LOCALAPPDATA%\Programs\Koshi webPrint\koshi-webprint.exe" uninstall --quiet`.
 The program has no console window, so `| Out-Host` is what shows what it says. For support,
-`print-companion.exe print <file>` prints a PDF, a picture, a web page or a file of label commands
+`koshi-webprint.exe print <file>` prints a PDF, a picture, a web page or a file of label commands
 (`.zpl`, `.tspl`…; `--raw escpos` for others) as an app would; `test pages` and `test labels` print
 the test page for documents and a test label; `status` (or `status labels`) says whether a printer
 is ready; and `drawer` opens the cash drawer.
 
 ## Printing from a web app
 
-[`client/print-companion.ts`](client/print-companion.ts) is a ready client: one file, no
+[`client/koshi-webprint.ts`](client/koshi-webprint.ts) is a ready client: one file, no
 dependencies. Copy it into the app.
 
 ```ts
-import { check, connectUrl, DOWNLOAD_URL, print } from './print-companion';
+import { check, connectUrl, DOWNLOAD_URL, print } from './koshi-webprint';
 
 const found = await check();
 if (found.state === 'not-installed') window.open(DOWNLOAD_URL); // offer the installer
@@ -99,11 +99,11 @@ if (found.state === 'ready') {
 }
 ```
 
-A receipt is laid out as lines, and the companion puts them on paper as its printer needs. A
+A receipt is laid out as lines, and Koshi webPrint puts them on paper as its printer needs. A
 finished document goes as it is:
 
 ```ts
-import { printHtml, printPdf, supports } from './print-companion';
+import { printHtml, printPdf, supports } from './koshi-webprint';
 
 if (supports(found.status, 'pdf')) {
   const pdf = await (await fetch('/certificates/42.pdf')).blob();
@@ -116,7 +116,7 @@ An app that writes its own printer commands sends them as they are, and opens th
 when a cash payment is taken:
 
 ```ts
-import { getPrinterStatus, openDrawer, printRaw } from './print-companion';
+import { getPrinterStatus, openDrawer, printRaw } from './koshi-webprint';
 
 await printRaw('zpl', '^XA^FO40,40^A0N,40,40^FDShelf A-12^FS^XZ', { title: 'Label A-12' }); // to the label printer
 await printRaw('escpos', receiptBytes, { title: 'Receipt 42' }); // to the receipt printer
@@ -126,11 +126,11 @@ const printer = await getPrinterStatus('receipts');
 if (printer.ready === false) showWarning(printer.message); // "TVS RP3160 is out of paper."
 ```
 
-How a document looks is the app's to decide, so changing it never needs a new companion on every
+How a document looks is the app's to decide, so changing it never needs a new version on every
 computer. `getPrinters()` lists the computer's printers, for an app that lets people pick one per
-kind of job and name it in the job's `printer`. Ask nothing of the companion
+kind of job and name it in the job's `printer`. Ask nothing of Koshi webPrint
 until the person has chosen to print with it on that computer: a site reaching into the computer
-can make the browser ask for permission, and nobody without the companion should be asked.
+can make the browser ask for permission, and nobody without Koshi webPrint should be asked.
 
 [PROTOCOL.md](PROTOCOL.md) describes the requests and answers, for an app that would rather write
 its own client.
@@ -165,9 +165,10 @@ bun test
 bun run package
 ```
 
-`bun run package` writes `dist/print-companion-setup.exe`: the companion and its installer in one
-program, with its icon (`assets/`) and no console window. At over 80 MB it is kept out of git, and
-offered as a GitHub release instead. With the GitHub CLI signed in:
+`bun run package` writes `dist/koshi-webprint-setup.exe`: Koshi webPrint and its installer in one
+program, with its icon and no console window. The logo is `assets/logo.svg`; after changing it,
+`bun scripts/icons.ts` draws the icon's PNGs from it with Microsoft Edge. At over 80 MB the
+program is kept out of git, and offered as a GitHub release instead. With the GitHub CLI signed in:
 
 ```powershell
 bun run release
@@ -178,7 +179,7 @@ released), so raise the version first. The address apps link to, `releases/lates
 always gives the newest.
 
 To try it from the source, saving jobs to a folder rather than printing.
-`PRINT_COMPANION_SANDBOX=<folder>` makes `install` and `uninstall` use that folder and a registry
+`KOSHI_WEBPRINT_SANDBOX=<folder>` makes `install` and `uninstall` use that folder and a registry
 key of their own instead of the real places:
 
 ```powershell

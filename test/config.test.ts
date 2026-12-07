@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigError, normalizeSite, readConfig, siteAllowed, writeConfig } from '../src/config';
 
-const folder = mkdtempSync(join(tmpdir(), 'print-companion-config-'));
+const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-config-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 describe('sites', () => {
@@ -43,7 +43,7 @@ describe('the setup file', () => {
   });
 
   test('a setup is written with its defaults and read back', () => {
-    const path = join(folder, 'nested', 'print-companion.json');
+    const path = join(folder, 'nested', 'koshi-webprint.json');
     writeConfig(path, { sites: ['https://greenwood.example.com/fees'], printer: { kind: 'network', host: '192.168.1.50' } });
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
       port: 17777,

@@ -1,5 +1,5 @@
 /**
- * Print Companion: runs on a computer so the web apps allowed on it print at once on its printer,
+ * Koshi webPrint: runs on a computer so the web apps allowed on it print at once on its printer,
  * with no print dialog. The packaged program is its own installer: opened, it installs itself for
  * the Windows user, or opens its settings once installed. See README.md.
  */
@@ -10,7 +10,7 @@ import { LABEL_LANGUAGES, LANGUAGE_NAMES, RAW_LANGUAGES, documentJob, printJob, 
 import manifest from '../package.json' with { type: 'json' };
 import { ConfigError, defaultConfigPath, normalizeSite, pagePrinterOf, readConfig, writeConfig, type AgentConfig, type AgentConfigInput, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
 import { testPageHtml } from './documents';
-import { ensureRunning, install, InstallError, installPlaces, message, openInBrowser, samePath, settingsUrl, uninstall } from './install';
+import { ensureRunning, formerInstall, install, InstallError, installPlaces, message, openInBrowser, samePath, settingsUrl, uninstall } from './install';
 import { PrintError, labelPrinterFor, pagePrinterFor, printerFor, windowsPrinters, type Printer } from './printers';
 import { testLabelJob } from './raw';
 import { createHandler, MAX_BODY_BYTES } from './server';
@@ -21,12 +21,12 @@ const VERSION: string = manifest.version;
 const packaged = !/^bun(\.exe)?$/i.test(basename(process.execPath));
 const self = packaged ? basename(process.execPath) : 'bun src/main.ts';
 
-const HELP = `Print Companion ${VERSION}: prints from web apps on this computer, with no print dialog.
+const HELP = `Koshi webPrint ${VERSION}: prints from web apps on this computer, with no print dialog.
 
 Opened with no command, the packaged program installs itself for this Windows user, or opens its
 settings page once installed. Commands, for support and for installing on many computers:
 
-  ${self} run             Run Print Companion (Windows does this at sign-in)
+  ${self} run             Run Koshi webPrint (Windows does this at sign-in)
   ${self} settings        Open the settings page
   ${self} install [setup options] [--quiet]
                           Install for this Windows user, without asking, and start it
@@ -78,7 +78,7 @@ function fail(text: string): never {
   process.exit(1);
 }
 
-/** Notes to the console and to print-companion.log beside the setup, which is started afresh past 1 MB. */
+/** Notes to the console and to koshi-webprint.log beside the setup, which is started afresh past 1 MB. */
 function logger(file: string): (text: string) => void {
   try {
     if (existsSync(file) && statSync(file).size > 1024 * 1024) renameSync(file, `${file}.old`);
@@ -108,15 +108,15 @@ function describe(config: AgentConfig): string {
 
 function run(configPath: string): void {
   const config = readConfig(configPath);
-  const log = logger(join(dirname(configPath), 'print-companion.log'));
+  const log = logger(join(dirname(configPath), 'koshi-webprint.log'));
   const fetch = createHandler({ state: fileState(configPath, config), version: VERSION, log, listPrinters: windowsPrinters });
   try {
     Bun.serve({ hostname: '127.0.0.1', port: config.port, maxRequestBodySize: MAX_BODY_BYTES + 1024 * 1024, fetch });
   } catch (error) {
-    log(`Could not listen on port ${config.port}: Print Companion is probably running already. (${error instanceof Error ? error.message : String(error)})`);
+    log(`Could not listen on port ${config.port}: Koshi webPrint is probably running already. (${error instanceof Error ? error.message : String(error)})`);
     process.exit(1);
   }
-  log(`Print Companion ${VERSION} started. ${describe(config)}.`);
+  log(`Koshi webPrint ${VERSION} started. ${describe(config)}.`);
 }
 
 const isGiven = (values: Values, name: string) => values[name] !== undefined && values[name] !== false;
@@ -225,7 +225,7 @@ function setup(configPath: string, values: Values): void {
   } catch (error) {
     fail(`That setup cannot be used: ${error instanceof Error ? error.message : String(error)}`);
   }
-  console.log(`Saved ${configPath}\n${describe(saved)}.\nIf Print Companion is running, start it again to use this setup.`);
+  console.log(`Saved ${configPath}\n${describe(saved)}.\nIf Koshi webPrint is running, start it again to use this setup.`);
 }
 
 async function listPrinters(): Promise<void> {
@@ -288,7 +288,7 @@ async function printFile(configPath: string, file: string | undefined, printerNa
   if (rawLanguage !== undefined && !(RAW_LANGUAGES as readonly string[]).includes(rawLanguage)) fail(`--raw takes one of ${RAW_LANGUAGES.join(', ')}.`);
   const language = (rawLanguage as RawLanguage | undefined) ?? RAW_EXTENSIONS[extname(file).toLowerCase()];
   const type = ({ '.pdf': 'pdf', '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.html': 'html', '.htm': 'html' } as const)[extname(file).toLowerCase()];
-  if (!type && !language) fail('Print Companion prints PDFs, PNG and JPEG pictures, web pages (.html), and files of label printer commands (.zpl, .epl, .tspl, .cpcl). For other commands, say their language with --raw.');
+  if (!type && !language) fail('Koshi webPrint prints PDFs, PNG and JPEG pictures, web pages (.html), and files of label printer commands (.zpl, .epl, .tspl, .cpcl). For other commands, say their language with --raw.');
   let bytes: Buffer;
   try {
     bytes = readFileSync(file);
@@ -338,11 +338,14 @@ async function open(configPath: string, customConfig: boolean): Promise<void> {
     return openInBrowser(settingsUrl(port));
   }
   const question = existsSync(places.exe)
-    ? `Update Print Companion on this computer to version ${VERSION}?`
-    : `Install Print Companion for ${process.env.USERNAME ?? 'you'}?\n\nIt lets the web apps you allow print on this computer's printers at once, with no print dialog: a receipt the moment a payment is taken, or a certificate. It starts when you sign in to Windows, and can be removed from Settings > Apps.`;
+    ? `Update Koshi webPrint on this computer to version ${VERSION}?`
+    : formerInstall()
+      ? `Update Print Companion on this computer to version ${VERSION}?\n\nIt is now called Koshi webPrint. Its printers and the sites allowed to print stay as they are.`
+      : `Install Koshi webPrint for ${process.env.USERNAME ?? 'you'}?\n\nIt lets the web apps you allow print on this computer's printers at once, with no print dialog: a receipt the moment a payment is taken, or a certificate. It starts when you sign in to Windows, and can be removed from Settings > Apps.`;
   if (!(await message(question, 'question'))) return;
   await install({ places, configPath, customConfig, version: VERSION });
-  await openInBrowser(settingsUrl(port, '?welcome'));
+  // Read again: the setup may have come over from Print Companion, with a port of its own.
+  await openInBrowser(settingsUrl(readConfig(configPath).port, '?welcome'));
 }
 
 async function main(): Promise<void> {
@@ -377,7 +380,7 @@ async function main(): Promise<void> {
       help: { type: 'boolean', short: 'h' },
     },
   });
-  const configPath = values.config ?? process.env.PRINT_COMPANION_CONFIG ?? defaultConfigPath();
+  const configPath = values.config ?? process.env.KOSHI_WEBPRINT_CONFIG ?? defaultConfigPath();
   const customConfig = !samePath(configPath, defaultConfigPath());
   const command = values.help ? 'help' : (positionals[0] ?? (packaged ? 'open' : 'run'));
   switch (command) {
@@ -398,7 +401,7 @@ async function main(): Promise<void> {
     }
     case 'uninstall':
       await uninstall(installPlaces(), configPath, !customConfig);
-      if (!values.quiet) await message('Print Companion was removed from this computer.');
+      if (!values.quiet) await message('Koshi webPrint was removed from this computer.');
       return;
     case 'setup':
       return setup(configPath, values);

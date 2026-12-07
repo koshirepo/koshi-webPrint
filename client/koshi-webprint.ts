@@ -1,8 +1,8 @@
 /**
- * A ready client for web apps that print through Print Companion. One file with no dependencies:
+ * A ready client for web apps that print through Koshi webPrint. One file with no dependencies:
  * copy it into the app, or import it from this repository.
  *
- *   import { check, connectUrl, DOWNLOAD_URL, openDrawer, print, printPdf, printRaw } from './print-companion';
+ *   import { check, connectUrl, DOWNLOAD_URL, openDrawer, print, printPdf, printRaw } from './koshi-webprint';
  *
  *   const found = await check();
  *   if (found.state === 'not-installed') window.open(DOWNLOAD_URL);   // then the person runs it
@@ -16,17 +16,17 @@
  *
  * PROTOCOL.md describes what it sends, for apps that would rather write their own.
  *
- * Ask nothing of the companion until the person has chosen to print with it on that computer:
+ * Ask nothing of Koshi webPrint until the person has chosen to print with it on that computer:
  * a site reaching into the computer it runs on can make the browser ask for permission, and
- * nobody without the companion should be asked.
+ * nobody without Koshi webPrint should be asked.
  */
 
-/** The protocol this client speaks: a companion that answers another one may not take its jobs. */
+/** The protocol this client speaks: a version that answers another one may not take its jobs. */
 export const PROTOCOL = 1;
-/** Where the companion listens unless it was set up otherwise. */
+/** Where Koshi webPrint listens unless it was set up otherwise. */
 export const DEFAULT_PORT = 17777;
 /** The installer for Windows, always the latest release. */
-export const DOWNLOAD_URL = 'https://github.com/koshirepo/print-companion/releases/latest/download/print-companion-setup.exe';
+export const DOWNLOAD_URL = 'https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-setup.exe';
 
 export type PrintAlign = 'left' | 'center' | 'right';
 
@@ -107,12 +107,12 @@ export interface RawJob {
 
 export type PrinterKind = 'windows' | 'network' | 'folder';
 
-/** What a companion can do. One older than documents has `lines` alone, or no list at all. */
+/** What a version can do. One older than documents has `lines` alone, or no list at all. */
 export type Feature = 'lines' | 'pdf' | 'image' | 'html' | 'printers' | 'page-options' | 'raw' | 'drawer' | 'printer-status';
 
-/** What the companion says about itself. */
-export interface CompanionStatus {
-  agent: 'print-companion';
+/** What Koshi webPrint says about itself. */
+export interface WebPrintStatus {
+  agent: 'koshi-webprint';
   version: string;
   protocol: number;
   features: Feature[];
@@ -127,9 +127,9 @@ export interface CompanionStatus {
 /** The printers on the computer, for an app that lets people choose one per kind of job. */
 export interface PrinterList {
   printers: { name: string; default: boolean }[];
-  printer: CompanionStatus['printer'];
-  pages: CompanionStatus['pages'];
-  labels: CompanionStatus['labels'];
+  printer: WebPrintStatus['printer'];
+  pages: WebPrintStatus['pages'];
+  labels: WebPrintStatus['labels'];
 }
 
 /** What can be wrong with a printer. `paper-low` and `ink-low` do not stop it printing yet. */
@@ -147,19 +147,19 @@ export interface PrinterCondition {
   message: string;
 }
 
-/** Whether the companion found can print what the app is about to send. */
-export const supports = (status: Pick<CompanionStatus, 'features'>, feature: Feature): boolean => (status.features ?? ['lines']).includes(feature);
+/** Whether the Koshi webPrint that answered can print what the app is about to send. */
+export const supports = (status: Pick<WebPrintStatus, 'features'>, feature: Feature): boolean => (status.features ?? ['lines']).includes(feature);
 
 /** What `check` found on this computer. */
-export type CompanionCheck =
+export type WebPrintCheck =
   /** Running, and this site may print. */
-  | { state: 'ready'; status: CompanionStatus }
+  | { state: 'ready'; status: WebPrintStatus }
   /** Running, but this site is not allowed yet (or it is too old to answer): send the person to `connectUrl()`. */
   | { state: 'not-connected' }
   /** Not running: not installed, or not started. Offer `DOWNLOAD_URL`. */
   | { state: 'not-installed' };
 
-export interface CompanionOptions {
+export interface WebPrintOptions {
   /** The port it listens on, if it was set up with another. */
   port?: number;
   /** For tests, or a runtime with its own. */
@@ -169,41 +169,41 @@ export interface CompanionOptions {
 /**
  * Why a job did not print:
  * - `unreachable`: no answer this page may read. It is not running, it does not let this site print, or the browser kept the page from reaching this computer;
- * - `not-companion`: something else answered on the port, or a companion too old for this client;
+ * - `not-webprint`: something else answered on the port, or a version too old for this client;
  * - `rejected`: it would not take the job as written (the message says why);
  * - `not-set-up`: what the job needs is not set up on that computer: a label printer, a cash drawer, a receipt printer that takes ESC/POS (the message says what to do);
  * - `print-failed`: it took the job but the printer did not print it (out of paper, offline, jammed).
  */
-export type PrintCompanionErrorCode = 'unreachable' | 'not-companion' | 'rejected' | 'not-set-up' | 'print-failed';
+export type WebPrintErrorCode = 'unreachable' | 'not-webprint' | 'rejected' | 'not-set-up' | 'print-failed';
 
-export class PrintCompanionError extends Error {
+export class WebPrintError extends Error {
   constructor(
-    readonly code: PrintCompanionErrorCode,
+    readonly code: WebPrintErrorCode,
     message: string,
   ) {
     super(message);
-    this.name = 'PrintCompanionError';
+    this.name = 'WebPrintError';
   }
 }
 
 /** Always this computer: documents carry names and amounts, and go nowhere else. */
-export const companionUrl = (port: number = DEFAULT_PORT): string => `http://127.0.0.1:${port}`;
+export const webPrintUrl = (port: number = DEFAULT_PORT): string => `http://127.0.0.1:${port}`;
 
-/** The companion's own page: which printer, which sites may print, a test page. */
-export const settingsUrl = (port: number = DEFAULT_PORT): string => `${companionUrl(port)}/settings`;
+/** Koshi webPrint's own page: which printer, which sites may print, a test page. */
+export const settingsUrl = (port: number = DEFAULT_PORT): string => `${webPrintUrl(port)}/settings`;
 
-/** The companion's page, asking the person there to let `site` (this page's own, by default) print. */
-export function connectUrl(options: CompanionOptions & { site?: string } = {}): string {
+/** Koshi webPrint's page, asking the person there to let `site` (this page's own, by default) print. */
+export function connectUrl(options: WebPrintOptions & { site?: string } = {}): string {
   const site = options.site ?? globalThis.location?.origin;
   return `${settingsUrl(options.port)}${site ? `?site=${encodeURIComponent(site)}` : ''}`;
 }
 
-const isStatus = (body: unknown): body is CompanionStatus => {
-  const status = body as Partial<CompanionStatus> | null;
+const isStatus = (body: unknown): body is WebPrintStatus => {
+  const status = body as Partial<WebPrintStatus> | null;
   return (
     typeof status === 'object' &&
     status !== null &&
-    status.agent === 'print-companion' &&
+    status.agent === 'koshi-webprint' &&
     typeof status.version === 'string' &&
     typeof status.protocol === 'number' &&
     typeof status.printer?.name === 'string' &&
@@ -211,23 +211,23 @@ const isStatus = (body: unknown): body is CompanionStatus => {
   );
 };
 
-async function call(options: CompanionOptions, path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+async function call(options: WebPrintOptions, path: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   const run = options.fetch ?? fetch;
   try {
-    return await run(`${companionUrl(options.port)}${path}`, { ...init, credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
+    return await run(`${webPrintUrl(options.port)}${path}`, { ...init, credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) });
   } catch {
-    // A refused site, a companion that is not running and a browser that does not let the page
+    // A refused site, Koshi webPrint not running and a browser that does not let the page
     // reach this computer all look the same from here.
-    throw new PrintCompanionError('unreachable', 'Print Companion did not answer. Check that it is running on this computer and allows this site, and that the browser may reach devices on this computer.');
+    throw new WebPrintError('unreachable', 'Koshi webPrint did not answer. Check that it is running on this computer and allows this site, and that the browser may reach devices on this computer.');
   }
 }
 
-/** The companion's status, read by a site it lets print. */
-export async function getStatus(options: CompanionOptions = {}): Promise<CompanionStatus> {
+/** Koshi webPrint's status, read by a site it lets print. */
+export async function getStatus(options: WebPrintOptions = {}): Promise<WebPrintStatus> {
   const response = await call(options, '/status', {}, 3000);
   const body: unknown = await response.json().catch(() => null);
-  if (!response.ok || !isStatus(body)) throw new PrintCompanionError('not-companion', `Something other than Print Companion answered on port ${options.port ?? DEFAULT_PORT}.`);
-  if (body.protocol !== PROTOCOL) throw new PrintCompanionError('not-companion', `This Print Companion (${body.version}) speaks another version of the protocol. Install the current one.`);
+  if (!response.ok || !isStatus(body)) throw new WebPrintError('not-webprint', `Something other than Koshi webPrint answered on port ${options.port ?? DEFAULT_PORT}.`);
+  if (body.protocol !== PROTOCOL) throw new WebPrintError('not-webprint', `This Koshi webPrint (${body.version}) speaks another version of the protocol. Install the current one.`);
   // One from before documents prints lines alone, on its one printer; one from before printer
   // commands has no label printer, and says nothing of ESC/POS or a drawer.
   return {
@@ -240,29 +240,29 @@ export async function getStatus(options: CompanionOptions = {}): Promise<Compani
 }
 
 /** What a failed request's answer says, as an error to throw. */
-async function failure(response: Response, fallback: string): Promise<PrintCompanionError> {
+async function failure(response: Response, fallback: string): Promise<WebPrintError> {
   const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
   const message = typeof body?.message === 'string' ? body.message : fallback;
-  const code: PrintCompanionErrorCode = response.status === 502 ? 'print-failed' : response.status === 409 ? 'not-set-up' : response.status === 403 ? 'unreachable' : response.status === 404 ? 'not-companion' : 'rejected';
-  return new PrintCompanionError(code, message);
+  const code: WebPrintErrorCode = response.status === 502 ? 'print-failed' : response.status === 409 ? 'not-set-up' : response.status === 403 ? 'unreachable' : response.status === 404 ? 'not-webprint' : 'rejected';
+  return new WebPrintError(code, message);
 }
 
 /**
- * Whether a companion runs on this computer at all, even one that does not let this site print:
+ * Whether Koshi webPrint runs on this computer at all, even where it does not let this site print:
  * it answers, though this page cannot read the answer.
  */
-export async function isRunning(options: CompanionOptions = {}): Promise<boolean> {
+export async function isRunning(options: WebPrintOptions = {}): Promise<boolean> {
   const run = options.fetch ?? fetch;
   try {
-    await run(`${companionUrl(options.port)}/favicon.ico`, { mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(2000) });
+    await run(`${webPrintUrl(options.port)}/favicon.ico`, { mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(2000) });
     return true;
   } catch {
     return false;
   }
 }
 
-/** What there is on this computer: a companion ready for this site, one to connect, or none. */
-export async function check(options: CompanionOptions = {}): Promise<CompanionCheck> {
+/** What there is on this computer: Koshi webPrint ready for this site, one to connect, or none. */
+export async function check(options: WebPrintOptions = {}): Promise<WebPrintCheck> {
   try {
     return { state: 'ready', status: await getStatus(options) };
   } catch {
@@ -270,13 +270,13 @@ export async function check(options: CompanionOptions = {}): Promise<CompanionCh
   }
 }
 
-/** Prints a job, or throws a `PrintCompanionError` that says in words a person can act on why not. */
-export async function print(job: PrintJob | DocumentJob | RawJob, options: CompanionOptions = {}): Promise<void> {
+/** Prints a job, or throws a `WebPrintError` that says in words a person can act on why not. */
+export async function print(job: PrintJob | DocumentJob | RawJob, options: WebPrintOptions = {}): Promise<void> {
   // A Windows printer can take a few seconds to start, a jammed one longer, and a long document
-  // longer still: the companion answers once it is printed.
+  // longer still: Koshi webPrint answers once it is printed.
   const timeoutMs = 'document' in job ? 5 * 60_000 : 90_000;
   const response = await call(options, '/print', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job) }, timeoutMs);
-  if (!response.ok) throw await failure(response, `Print Companion refused the job (${response.status}).`);
+  if (!response.ok) throw await failure(response, `Koshi webPrint refused the job (${response.status}).`);
 }
 
 /* --------------------------------- documents --------------------------------- */
@@ -294,12 +294,12 @@ export async function toBase64(data: Blob | ArrayBuffer | Uint8Array | string): 
 }
 
 /** Prints a PDF, on the printer set up for pages unless the job names another. */
-export async function printPdf(pdf: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: CompanionOptions = {}): Promise<void> {
+export async function printPdf(pdf: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<void> {
   return print({ ...job, document: { type: 'pdf', data: await toBase64(pdf) } }, options);
 }
 
 /** Prints a PNG or JPEG picture. */
-export async function printImage(image: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: CompanionOptions = {}): Promise<void> {
+export async function printImage(image: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<void> {
   return print({ ...job, document: { type: 'image', data: await toBase64(image) } }, options);
 }
 
@@ -308,15 +308,15 @@ export async function printImage(image: Blob | ArrayBuffer | Uint8Array | string
  * not run; pictures, styles and fonts load from this site and from https addresses, and relative
  * addresses are read from this site.
  */
-export async function printHtml(html: string, job: DocumentOptions, options: CompanionOptions = {}): Promise<void> {
+export async function printHtml(html: string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<void> {
   return print({ ...job, document: { type: 'html', html } }, options);
 }
 
 /** The printers on the computer, and which are set up for receipts, pages and labels. Needs the `printers` feature. */
-export async function getPrinters(options: CompanionOptions = {}): Promise<PrinterList> {
+export async function getPrinters(options: WebPrintOptions = {}): Promise<PrinterList> {
   const response = await call(options, '/printers', {}, 30_000);
   const body = (await response.json().catch(() => null)) as (PrinterList & { message?: string }) | null;
-  if (!response.ok || !Array.isArray(body?.printers)) throw new PrintCompanionError(response.status === 404 ? 'not-companion' : 'print-failed', body?.message ?? 'Print Companion did not say which printers there are.');
+  if (!response.ok || !Array.isArray(body?.printers)) throw new WebPrintError(response.status === 404 ? 'not-webprint' : 'print-failed', body?.message ?? 'Koshi webPrint did not say which printers there are.');
   return { ...body, labels: body.labels ?? null };
 }
 
@@ -331,15 +331,15 @@ export async function getPrinters(options: CompanionOptions = {}): Promise<Print
  *   await printRaw('zpl', '^XA^FO40,40^A0N,40,40^FDHello^FS^XZ', { title: 'Label 42' });
  *   await printRaw('escpos', '\x1b@Hello\n\x1dVB\x03', { title: 'Receipt 42' });
  */
-export async function printRaw(language: RawLanguage, commands: string | Blob | ArrayBuffer | Uint8Array, job: Omit<RawJob, 'raw'>, options: CompanionOptions = {}): Promise<void> {
+export async function printRaw(language: RawLanguage, commands: string | Blob | ArrayBuffer | Uint8Array, job: Omit<RawJob, 'raw'>, options: WebPrintOptions = {}): Promise<void> {
   const raw = typeof commands === 'string' ? { language, text: commands } : { language, data: await toBase64(commands) };
   return print({ ...job, raw }, options);
 }
 
 /** Opens the cash drawer plugged into the receipt printer. Needs the `drawer` feature, and a drawer set up (`status.printer.drawer`). */
-export async function openDrawer(options: CompanionOptions = {}): Promise<void> {
+export async function openDrawer(options: WebPrintOptions = {}): Promise<void> {
   const response = await call(options, '/drawer', { method: 'POST' }, 30_000);
-  if (!response.ok) throw await failure(response, `Print Companion did not open the cash drawer (${response.status}).`);
+  if (!response.ok) throw await failure(response, `Koshi webPrint did not open the cash drawer (${response.status}).`);
 }
 
 /**
@@ -347,9 +347,9 @@ export async function openDrawer(options: CompanionOptions = {}): Promise<void> 
  * offline), as far as it tells. The printer set up for receipts, pages or labels, or one by name.
  * Needs the `printer-status` feature.
  */
-export async function getPrinterStatus(which: 'receipts' | 'pages' | 'labels' | { printer: string } = 'receipts', options: CompanionOptions = {}): Promise<PrinterCondition> {
+export async function getPrinterStatus(which: 'receipts' | 'pages' | 'labels' | { printer: string } = 'receipts', options: WebPrintOptions = {}): Promise<PrinterCondition> {
   const query = typeof which === 'string' ? `for=${which}` : `printer=${encodeURIComponent(which.printer)}`;
   const response = await call(options, `/printer-status?${query}`, {}, 30_000);
-  if (!response.ok) throw await failure(response, `Print Companion did not say how the printer is (${response.status}).`);
+  if (!response.ok) throw await failure(response, `Koshi webPrint did not say how the printer is (${response.status}).`);
   return (await response.json()) as PrinterCondition;
 }

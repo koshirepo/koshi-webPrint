@@ -1,9 +1,9 @@
 {
-  "name": "print-companion",
-  "version": "0.5.0",
+  "name": "koshi-webprint",
+  "version": "0.6.0",
   "private": true,
   "type": "module",
-  "description": "Print Companion: a small program on a computer that lets the web apps allowed on it print at once on its printer, with no print dialog.",
+  "description": "Koshi webPrint: a small program on a computer that lets the web apps allowed on it print at once on its printer, with no print dialog.",
   "license": "UNLICENSED",
   "scripts": {
     "start": "bun src/main.ts",

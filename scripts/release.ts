@@ -1,7 +1,7 @@
 /**
  * Publishes the built installer as a GitHub release of this repository, tagged with the version
  * (`v0.3.0`). Web apps link to the latest one, whose address never changes:
- * https://github.com/<owner>/print-companion/releases/latest/download/print-companion-setup.exe
+ * https://github.com/<owner>/koshi-webprint/releases/latest/download/koshi-webprint-setup.exe
  *
  * Run `bun run package` first. Needs the GitHub CLI, signed in (`gh auth login`). Run again for the
  * same version, it replaces the file on that release.
@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import manifest from '../package.json' with { type: 'json' };
 
-const NAME = 'print-companion-setup.exe';
+const NAME = 'koshi-webprint-setup.exe';
 const tag = `v${manifest.version}`;
 
 const root = join(import.meta.dir, '..');
@@ -20,7 +20,7 @@ if (!existsSync(file)) {
   process.exit(1);
 }
 
-const title = `Print Companion ${manifest.version}`;
+const title = `Koshi webPrint ${manifest.version}`;
 const notes = [
   `${title}, for Windows.`,
   '',

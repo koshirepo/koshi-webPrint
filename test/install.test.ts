@@ -2,25 +2,40 @@ import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { icoFromPngs, pngSize } from '../scripts/ico';
-import { agentCommand, installPlaces, registryValues, samePath } from '../src/install';
+import { agentCommand, formerInstall, installPlaces, OLD_NAMES, registryValues, samePath } from '../src/install';
 
 const env = { LOCALAPPDATA: 'C:\\Users\\asha\\AppData\\Local', APPDATA: 'C:\\Users\\asha\\AppData\\Roaming' };
 
 describe('where the agent installs', () => {
   test('for one Windows user: their Programs folder, Start menu and part of the registry, needing no administrator', () => {
     expect(installPlaces(env)).toEqual({
-      programDir: join('C:\\Users\\asha\\AppData\\Local', 'Programs', 'Print Companion'),
-      exe: join('C:\\Users\\asha\\AppData\\Local', 'Programs', 'Print Companion', 'print-companion.exe'),
-      shortcut: join('C:\\Users\\asha\\AppData\\Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Print Companion.lnk'),
+      name: 'Koshi webPrint',
+      uninstallId: 'KoshiWebPrint',
+      programDir: join('C:\\Users\\asha\\AppData\\Local', 'Programs', 'Koshi webPrint'),
+      exe: join('C:\\Users\\asha\\AppData\\Local', 'Programs', 'Koshi webPrint', 'koshi-webprint.exe'),
+      shortcut: join('C:\\Users\\asha\\AppData\\Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Koshi webPrint.lnk'),
       registryRoot: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion',
     });
   });
 
   test('a sandbox keeps a trial install away from the real places', () => {
-    const places = installPlaces({ ...env, PRINT_COMPANION_SANDBOX: 'D:\\trial' });
-    expect(places.exe).toBe(join('D:\\trial', 'Programs', 'Print Companion', 'print-companion.exe'));
-    expect(places.shortcut).toBe(join('D:\\trial', 'Start Menu', 'Print Companion.lnk'));
-    expect(places.registryRoot).toBe('HKCU:\\Software\\Print Companion Sandbox');
+    const places = installPlaces({ ...env, KOSHI_WEBPRINT_SANDBOX: 'D:\\trial' });
+    expect(places.exe).toBe(join('D:\\trial', 'Programs', 'Koshi webPrint', 'koshi-webprint.exe'));
+    expect(places.shortcut).toBe(join('D:\\trial', 'Start Menu', 'Koshi webPrint.lnk'));
+    expect(places.registryRoot).toBe('HKCU:\\Software\\Koshi webPrint Sandbox');
+  });
+
+  test('an install from when it was called Print Companion is looked for where that one went', () => {
+    expect(installPlaces(env, OLD_NAMES)).toEqual({
+      name: 'Print Companion',
+      uninstallId: 'PrintCompanion',
+      programDir: join('C:\\Users\\asha\\AppData\\Local', 'Programs', 'Print Companion'),
+      exe: join('C:\\Users\\asha\\AppData\\Local', 'Programs', 'Print Companion', 'print-companion.exe'),
+      shortcut: join('C:\\Users\\asha\\AppData\\Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Print Companion.lnk'),
+      registryRoot: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion',
+    });
+    expect(installPlaces({ ...env, KOSHI_WEBPRINT_SANDBOX: 'D:\\trial' }, OLD_NAMES).registryRoot).toBe('HKCU:\\Software\\Print Companion Sandbox');
+    expect(formerInstall({ ...env, KOSHI_WEBPRINT_SANDBOX: join(import.meta.dir, 'no-such-folder') })).toBeNull();
   });
 
   test('paths are compared the way Windows does', () => {
@@ -35,13 +50,13 @@ describe('what the install writes', () => {
   const value = (name: string) => values.find((one) => one.name === name);
 
   test('it starts the agent at sign-in, with no window', () => {
-    expect(values[0]).toEqual({ key: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', name: 'Print Companion', value: `"${places.exe}" run`, type: 'String' });
+    expect(values[0]).toEqual({ key: 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run', name: 'Koshi webPrint', value: `"${places.exe}" run`, type: 'String' });
   });
 
   test('it is listed in Settings > Apps, where it is uninstalled', () => {
-    const key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PrintCompanion';
+    const key = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\KoshiWebPrint';
     expect(values.slice(1).every((one) => one.key === key)).toBe(true);
-    expect(value('DisplayName')?.value).toBe('Print Companion');
+    expect(value('DisplayName')?.value).toBe('Koshi webPrint');
     expect(value('DisplayVersion')?.value).toBe('0.2.0');
     expect(value('UninstallString')?.value).toBe(`"${places.exe}" uninstall`);
     expect(value('QuietUninstallString')?.value).toBe(`"${places.exe}" uninstall --quiet`);
@@ -51,7 +66,7 @@ describe('what the install writes', () => {
   });
 
   test('a setup file named on the command line goes with every command', () => {
-    expect(agentCommand('C:\\a\\print-companion.exe', 'run', 'D:\\My setup\\agent.json')).toBe('"C:\\a\\print-companion.exe" run --config "D:\\My setup\\agent.json"');
+    expect(agentCommand('C:\\a\\koshi-webprint.exe', 'run', 'D:\\My setup\\agent.json')).toBe('"C:\\a\\koshi-webprint.exe" run --config "D:\\My setup\\agent.json"');
     expect(registryValues(places, '0.2.0', 1, 'D:\\s.json')[0]?.value).toBe(`"${places.exe}" run --config "D:\\s.json"`);
   });
 });

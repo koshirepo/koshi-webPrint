@@ -56,9 +56,9 @@ const json = (body: unknown, status: number, headers: Record<string, string> = {
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers } });
 
 export const NOT_SET_UP = {
-  escpos: 'The printer for receipts is not set up as a receipt printer that takes ESC/POS commands. On Print Companion’s page, choose the receipt printer and tick “It takes ESC/POS commands”.',
-  labels: 'No printer for labels is set up. Choose one on Print Companion’s page.',
-  drawer: 'No cash drawer is set up. On Print Companion’s page, tick “A cash drawer is plugged into the receipt printer”.',
+  escpos: 'The printer for receipts is not set up as a receipt printer that takes ESC/POS commands. On Koshi webPrint’s page, choose the receipt printer and tick “It takes ESC/POS commands”.',
+  labels: 'No printer for labels is set up. Choose one on Koshi webPrint’s page.',
+  drawer: 'No cash drawer is set up. On Koshi webPrint’s page, tick “A cash drawer is plugged into the receipt printer”.',
 };
 
 /** What a site may know of the printers set up. */
@@ -207,7 +207,7 @@ export function createHandler({ state, version, log = () => {}, listPrinters = a
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
         const where = issue?.path.length ? `${issue.path.join('.')}: ` : '';
-        return json({ error: 'invalid_job', message: `The job is not one Print Companion can print (${where}${issue?.message ?? 'not a job'}). If the app is newer than Print Companion, update Print Companion.` }, 422, cors);
+        return json({ error: 'invalid_job', message: `The job is not one Koshi webPrint can print (${where}${issue?.message ?? 'not a job'}). If the app is newer than Koshi webPrint, update Koshi webPrint.` }, 422, cors);
       }
       return printFor(parsed.data, origin!, cors);
     }

@@ -9,7 +9,7 @@ import { windowsCondition } from '../src/condition';
 import { labelPrinterFor, printerFor } from '../src/printers';
 import { drawerPulse, printRawOnWindows, rawBytes, saveRawToFolder, testLabelJob, TEST_LABEL_LANGUAGES } from '../src/raw';
 
-const folder = mkdtempSync(join(tmpdir(), 'print-companion-raw-'));
+const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-raw-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 const ZPL = '^XA^FO40,40^A0N,40,40^FDShelf A-12^FS^XZ';
@@ -128,7 +128,7 @@ describe('a label printer', () => {
       const job = testLabelJob(language, '7/12/2026, 3:04:05 PM "now"')!;
       const text = Buffer.from(job.raw.bytes).toString('latin1');
       expect(job.raw.language).toBe(language);
-      expect(text).toContain('Print Companion');
+      expect(text).toContain('Koshi webPrint');
       expect(text).toContain('7/12/2026, 3:04:05 PM now');
       expect(text).toMatch(/^[\x20-\x7e\r\n]*$/);
     }
@@ -139,11 +139,11 @@ describe('a label printer', () => {
 });
 
 /**
- * On Windows, with PRINT_COMPANION_WINDOWS_TESTS=1: commands really sent through Windows' queue to
+ * On Windows, with KOSHI_WEBPRINT_WINDOWS_TESTS=1: commands really sent through Windows' queue to
  * the Fax printer, which has a driver of the older kind, into a file: nothing is printed or faxed.
  * Never to any other printer.
  */
-const onWindows = process.platform === 'win32' && process.env.PRINT_COMPANION_WINDOWS_TESTS === '1';
+const onWindows = process.platform === 'win32' && process.env.KOSHI_WEBPRINT_WINDOWS_TESTS === '1';
 describe.skipIf(!onWindows)('on Windows', () => {
   test('commands go through the queue to the printer byte for byte, every copy', async () => {
     const out = join(folder, 'fax.bin');

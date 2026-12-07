@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import * as client from '../client/print-companion';
+import * as client from '../client/koshi-webprint';
 import { agentConfig } from '../src/config';
 import { PrintError, type Printer } from '../src/printers';
 import {
@@ -24,7 +24,7 @@ const SITE = 'https://app.example.com';
 // The client keeps its own copy of the types, so it has no dependencies; they must say the same.
 const sameJob = (job: client.PrintJob): ServerPrintJob => job;
 const sameJobBack = (job: ServerPrintJob): client.PrintJob => job;
-const sameStatus = (status: AgentStatus): client.CompanionStatus => status;
+const sameStatus = (status: AgentStatus): client.WebPrintStatus => status;
 const sameDocument = (job: client.DocumentJob): ServerDocumentJob => job;
 const sameDocumentBack = (job: ServerDocumentJob): client.DocumentJob => job;
 const samePrinters = (list: PrinterList): client.PrinterList => list;
@@ -33,7 +33,7 @@ const sameCondition = (condition: PrinterCondition): client.PrinterCondition => 
 const sameConditionBack = (condition: client.PrinterCondition): PrinterCondition => condition;
 void [sameJob, sameJobBack, sameStatus, sameDocument, sameDocumentBack, samePrinters, sameRaw, sameCondition, sameConditionBack];
 
-/** A browser on `site`, talking to a companion that lets `allowed` print; `running: false` is none at all. */
+/** A browser on `site`, talking to Koshi webPrint that lets `allowed` print; `running: false` is none at all. */
 function browser({ site = SITE, allowed = [SITE], running = true, print, set = false }: { site?: string; allowed?: string[]; running?: boolean; print?: Printer['print']; set?: boolean } = {}) {
   const sent = sentLists();
   const named = (name: string) => fakePrinter(name, sent, { print });
@@ -67,7 +67,7 @@ function browser({ site = SITE, allowed = [SITE], running = true, print, set = f
 const job: client.PrintJob = { title: 'Receipt 42', lines: [{ kind: 'text', text: 'Hello', bold: true }, { kind: 'rule' }, { kind: 'pair', left: 'Total', right: '10.00' }] };
 
 describe('the client', () => {
-  test('agrees with the companion on the port, the protocol and what it prints', () => {
+  test('agrees with Koshi webPrint on the port, the protocol and what it prints', () => {
     expect(client.DEFAULT_PORT).toBe(DEFAULT_PORT);
     expect(client.PROTOCOL).toBe(PROTOCOL);
     const features: client.Feature[] = [...FEATURES];
@@ -77,12 +77,12 @@ describe('the client', () => {
     expect([languages, problems]).toEqual([[...RAW_LANGUAGES], [...PRINTER_PROBLEMS]]);
   });
 
-  test('finds a companion ready for this site, and prints on it', async () => {
+  test('finds Koshi webPrint ready for this site, and prints on it', async () => {
     const { fetch, printed } = browser();
     expect(await client.check({ fetch })).toEqual({
       state: 'ready',
       status: {
-        agent: 'print-companion',
+        agent: 'koshi-webprint',
         version: '9.9.9',
         protocol: PROTOCOL,
         features: [...FEATURES],
@@ -97,14 +97,14 @@ describe('the client', () => {
     expect(printed[0]!.copies).toBe(1);
   });
 
-  test('tells a companion still to connect from none at all', async () => {
+  test('tells Koshi webPrint still to connect from none at all', async () => {
     expect(await client.check(browser({ allowed: [] }))).toEqual({ state: 'not-connected' });
     expect(await client.check(browser({ running: false }))).toEqual({ state: 'not-installed' });
   });
 
   test('says why a job did not print', async () => {
     const refused = await client.print(job, browser({ allowed: [] })).catch((error) => error);
-    expect(refused).toBeInstanceOf(client.PrintCompanionError);
+    expect(refused).toBeInstanceOf(client.WebPrintError);
     expect(refused.code).toBe('unreachable');
 
     const jammed = await client.print(job, browser({ print: async () => { throw new PrintError('The printer is out of paper.'); } })).catch((error) => error);
@@ -141,8 +141,8 @@ describe('the client', () => {
     });
   });
 
-  test('tells what a companion from before documents can print', async () => {
-    const old = (async () => Response.json({ agent: 'print-companion', version: '0.3.0', protocol: 1, printer: { kind: 'windows', name: 'POS-80' } })) as unknown as typeof fetch;
+  test('tells what a version from before documents can print', async () => {
+    const old = (async () => Response.json({ agent: 'koshi-webprint', version: '0.3.0', protocol: 1, printer: { kind: 'windows', name: 'POS-80' } })) as unknown as typeof fetch;
     const status = await client.getStatus({ fetch: old });
     expect(status.features).toEqual(['lines']);
     expect(status.pages).toEqual({ kind: 'windows', name: 'POS-80' });
@@ -179,24 +179,24 @@ describe('the client', () => {
     const options = browser();
     for (const attempt of [client.printRaw('tspl', 'CLS\r\nPRINT 1\r\n', { title: 'Label' }, options), client.openDrawer(options), client.getPrinterStatus('labels', options)]) {
       const error = await attempt.catch((caught: unknown) => caught);
-      expect(error).toBeInstanceOf(client.PrintCompanionError);
-      expect((error as client.PrintCompanionError).code).toBe('not-set-up');
+      expect(error).toBeInstanceOf(client.WebPrintError);
+      expect((error as client.WebPrintError).code).toBe('not-set-up');
     }
     const wide = await client.printRaw('zpl', '^XA^FD₹^FS^XZ', { title: 'Label' }, browser({ set: true })).catch((caught: unknown) => caught);
-    expect((wide as client.PrintCompanionError).code).toBe('rejected');
+    expect((wide as client.WebPrintError).code).toBe('rejected');
   });
 
-  test('turns files into base64 the companion reads', async () => {
+  test('turns files into base64 Koshi webPrint reads', async () => {
     const bytes = new Uint8Array(100_000).map((_, at) => at % 256);
     expect(await client.toBase64(bytes)).toBe(Buffer.from(bytes).toString('base64'));
     expect(await client.toBase64(new Blob([bytes]))).toBe(Buffer.from(bytes).toString('base64'));
     expect(await client.toBase64('data:application/pdf;base64,JVBERi0=')).toBe('data:application/pdf;base64,JVBERi0=');
   });
 
-  test('links to the companion on this computer alone', () => {
-    expect(client.companionUrl()).toBe('http://127.0.0.1:17777');
+  test('links to Koshi webPrint on this computer alone', () => {
+    expect(client.webPrintUrl()).toBe('http://127.0.0.1:17777');
     expect(client.settingsUrl(18000)).toBe('http://127.0.0.1:18000/settings');
     expect(client.connectUrl({ site: 'https://app.example.com' })).toBe('http://127.0.0.1:17777/settings?site=https%3A%2F%2Fapp.example.com');
-    expect(client.DOWNLOAD_URL).toEndWith('/releases/latest/download/print-companion-setup.exe');
+    expect(client.DOWNLOAD_URL).toEndWith('/releases/latest/download/koshi-webprint-setup.exe');
   });
 });

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { printJob } from '../src/protocol';
 import { PrintError, printerFor, receiptBytes, sendRaw } from '../src/printers';
 
-const folder = mkdtempSync(join(tmpdir(), 'print-companion-printers-'));
+const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-printers-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 const job = printJob.parse({ title: 'Receipt RCT/1', copies: 2, lines: [{ kind: 'pair', left: 'Amount', right: '₹500.00', bold: true }] });

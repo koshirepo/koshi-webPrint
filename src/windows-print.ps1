@@ -1,5 +1,5 @@
 # Draws a print job on a Windows printer through its driver, so it prints the same way on a
-# page printer (A4, A5) and on a receipt printer that has a driver. Run by the Print Companion:
+# page printer (A4, A5) and on a receipt printer that has a driver. Run by the Koshi webPrint:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File windows-print.ps1 -Job job.json [-Printer "Name"] [-OutFile out.pdf]
 # Keep this file plain ASCII: Windows PowerShell reads a script without a byte order mark in the
 # computer's own code page.

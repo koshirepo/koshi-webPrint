@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { documentJob, pageOptions } from '../src/protocol';
 import { fileJob, findBrowser, htmlForPrinting, htmlLayout, htmlPolicy, laidOutJob, marginsOf, paperOf, printDocumentOnWindows, saveDocumentToFolder, testPageHtml } from '../src/documents';
 
-const folder = mkdtempSync(join(tmpdir(), 'print-companion-documents-'));
+const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-documents-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
 
 const page = (raw: unknown) => pageOptions.parse(raw);
@@ -120,10 +120,10 @@ describe('the browser that lays web pages out', () => {
 });
 
 /**
- * On Windows, with PRINT_COMPANION_WINDOWS_TESTS=1: documents really printed, on Microsoft Print
+ * On Windows, with KOSHI_WEBPRINT_WINDOWS_TESTS=1: documents really printed, on Microsoft Print
  * to PDF into files, and web pages really laid out by Edge. Never on any other printer.
  */
-const onWindows = process.platform === 'win32' && process.env.PRINT_COMPANION_WINDOWS_TESTS === '1';
+const onWindows = process.platform === 'win32' && process.env.KOSHI_WEBPRINT_WINDOWS_TESTS === '1';
 describe.skipIf(!onWindows)('on Windows', () => {
   const PDF_PRINTER = 'Microsoft Print to PDF';
   const html = '<!doctype html><html><head><title>t</title></head><body><h1>Certificate</h1><script>document.title = "ran"</script></body></html>';

@@ -1,25 +1,25 @@
-# Print Companion protocol, version 1
+# Koshi webPrint protocol, version 1
 
-What a web app sends to Print Companion, and what it answers. [`client/print-companion.ts`](client/print-companion.ts)
+What a web app sends to Koshi webPrint, and what it answers. [`client/koshi-webprint.ts`](client/koshi-webprint.ts)
 does all of this; this page is for an app that would rather write its own client.
-[`src/protocol.ts`](src/protocol.ts) is the schema the companion checks every job against.
+[`src/protocol.ts`](src/protocol.ts) is the schema Koshi webPrint checks every job against.
 
 ## Where it is
 
 `http://127.0.0.1:17777` on the same computer as the browser, unless it was set up on another port
-(`--port`). Always `127.0.0.1`: the companion answers no other address, and refuses a request whose
+(`--port`). Always `127.0.0.1`: Koshi webPrint answers no other address, and refuses a request whose
 `Host` names anything other than `127.0.0.1`, `localhost` or `[::1]` (`421`).
 
 ## Who may use it
 
-The companion prints only for the sites the person at the computer allowed on its page. It reads
+Koshi webPrint prints only for the sites the person at the computer allowed on its page. It reads
 the site from `Origin`, which the browser sets and the page cannot change, so requests must be
 made with `fetch` from the app's page (with `credentials: 'omit'`; nothing needs a cookie).
 
 - A site that is not allowed gets `403` with nothing it can read: no CORS headers, so the browser
-  shows it a network error, the same as when no companion is running.
+  shows it a network error, the same as when Koshi webPrint is not running.
 - An allowed site gets `Access-Control-Allow-Origin` with its own origin on every answer.
-- The companion answers CORS preflights (`OPTIONS`) for `GET` and `POST` with `Content-Type`, and
+- Koshi webPrint answers CORS preflights (`OPTIONS`) for `GET` and `POST` with `Content-Type`, and
   Chrome's Private Network Access preflight (`Access-Control-Allow-Private-Network: true`), which
   a public site needs to reach this computer. The browser may ask the person whether the site may
   reach devices on the computer or the network the first time.
@@ -29,7 +29,7 @@ An entry may be a whole site (`https://app.example.com`) or every subdomain of o
 
 ### Asking to be allowed
 
-Send the person to the companion's page with the app's origin:
+Send the person to Koshi webPrint's page with the app's origin:
 
 ```
 http://127.0.0.1:17777/settings?site=https%3A%2F%2Fapp.example.com
@@ -42,14 +42,14 @@ back, check the status again.
 ### Telling "not installed" from "not allowed"
 
 A site that is not allowed cannot read any answer, so a `GET /status` that fails means either.
-`GET /favicon.ico` with `mode: 'no-cors'` resolves when a companion is running (allowed or not)
+`GET /favicon.ico` with `mode: 'no-cors'` resolves when Koshi webPrint is running (allowed or not)
 and fails when none is: offer the installer in the second case, the page above in the first.
 
 ## `GET /status`
 
 ```json
 {
-  "agent": "print-companion",
+  "agent": "koshi-webprint",
   "version": "0.5.0",
   "protocol": 1,
   "features": ["lines", "pdf", "image", "html", "printers", "page-options", "raw", "drawer", "printer-status"],
@@ -59,11 +59,11 @@ and fails when none is: offer the installer in the second case, the page above i
 }
 ```
 
-- `agent` is always `print-companion`: check it, since another program could answer on the port.
+- `agent` is always `koshi-webprint`: check it, since another program could answer on the port.
 - `protocol` is raised only when something an older app relies on changes. This page is version 1.
-- `features` says what this companion does, beyond printing lines: check it before sending a
+- `features` says what this version does, beyond printing lines: check it before sending a
   document (`pdf`, `image`, `html`), printer commands (`raw`), opening the cash drawer (`drawer`) or
-  asking how a printer is (`printer-status`). A companion from before documents (0.3) has no
+  asking how a printer is (`printer-status`). A version from before documents (0.3) has no
   `features` and no `pages`: treat it as `["lines"]`, printing on `printer`. One from before printer
   commands (0.4) has no `labels`, and no `escpos` or `drawer` in `printer`: treat them as `null`,
   `false` and `false`.
@@ -74,9 +74,9 @@ and fails when none is: offer the installer in the second case, the page above i
   label printer is set up.
 - Each `kind` is `windows` (a printer on the computer), `network` (a receipt or label printer on
   the network, on its raw port) or `folder` (no printer: jobs are saved as files). `name` is how
-  the companion's page names it.
+  Koshi webPrint's page names it.
 
-Every answer also carries `X-Print-Companion: <version>`.
+Every answer also carries `X-Koshi-WebPrint: <version>`.
 
 ## `GET /printers`
 
@@ -128,8 +128,8 @@ What a printer tells depends on the printer:
   for a receipt printer.
 - **A receipt printer on the network** is asked itself, with ESC/POS's real-time status commands
   (`DLE EOT`), which most answer even when stopped: cover open, out of paper, paper running low.
-  One that does not answer is `ready: null`; one that cannot be reached is `offline`. While the
-  companion is printing on it, it answers `ready: true` with "is printing" without asking it.
+  One that does not answer is `ready: null`; one that cannot be reached is `offline`.
+  While Koshi webPrint is printing on it, it answers `ready: true` with "is printing" without asking it.
 - **A label printer on the network** is asked in ZPL (`~HS`) or TSPL (`ESC !?`): out of paper or
   ribbon, head open, paused. In another language, only whether it can be reached.
 - **A folder** is always ready.
@@ -139,8 +139,8 @@ What a printer tells depends on the printer:
 ## `POST /drawer`
 
 Opens the cash drawer plugged into the receipt printer (needs the `drawer` feature), with no body.
-The person at the computer says on the companion's page that a drawer is plugged in, and which pin
-it is wired to; `status.printer.drawer` tells an app whether one is. The companion sends the
+The person at the computer says on Koshi webPrint's page that a drawer is plugged in, and which pin
+it is wired to; `status.printer.drawer` tells an app whether one is. Koshi webPrint sends the
 receipt printer ESC/POS's pulse (`ESC p`), in turn with the jobs it prints.
 
 Answers `{ "ok": true }`, `409` `not_set_up` when no drawer is set up, or `502` `print_failed` when
@@ -148,7 +148,7 @@ the printer could not be reached. A printer cannot tell whether the drawer reall
 
 ## `POST /print`
 
-Send the job as JSON (`Content-Type: application/json`, at most 34 MB). The companion prints jobs
+Send the job as JSON (`Content-Type: application/json`, at most 34 MB). Koshi webPrint prints jobs
 one at a time, in the order they arrive, and answers once the job is printed (or handed to
 Windows' queue), so allow a minute or more before giving up on an answer, and several for a long
 document.
@@ -188,7 +188,7 @@ Lines:
 | `rule` |                                                                                            | A line across the paper.                                                                         |
 | `gap`  |                                                                                            | Some space.                                                                                      |
 
-The companion lays the lines out for its printer: drawn through the Windows driver for a printer
+Koshi webPrint lays the lines out for its printer: drawn through the Windows driver for a printer
 on the computer, as ESC/POS commands for a network receipt printer (with a cut after each copy),
 or as plain text in a folder.
 
@@ -281,7 +281,7 @@ printer set to `^CI28`, goes as `data`.
 | `escp`     | Dot-matrix printers                                    | Only the printer the job names.                                               |
 | `pcl`      | Laser printers                                         | Only the printer the job names.                                               |
 
-The companion does not read the commands: sent to a printer that speaks another language, they
+Koshi webPrint does not read the commands: sent to a printer that speaks another language, they
 print as stray letters, or nothing. A printer on the computer gets them through Windows' queue as
 `RAW`; one whose driver is of the newer kind (a version 4 driver, such as Microsoft Print to PDF's)
 would drop them, so the job is refused (`502`) and the message says to install the maker's driver
@@ -289,7 +289,7 @@ or Generic / Text Only. A printer on the network gets them on its raw port (9100
 otherwise). A folder keeps them as a file (`.bin` for ESC/POS, `.zpl`, `.tspl` and so on).
 
 When the printer a job needs is not set up (no label printer, or a receipt printer not said to take
-ESC/POS), the companion answers `409` `not_set_up`, and its message says what to set up.
+ESC/POS), Koshi webPrint answers `409` `not_set_up`, and its message says what to set up.
 
 ### Answers, for every job
 
@@ -299,6 +299,6 @@ ESC/POS), the companion answers `409` `not_set_up`, and its message says what to
 | `400`  | `{ "error": "invalid_job", "message": "…" }`            | The body is not JSON.                                                      |
 | `413`  | `{ "error": "too_large", "message": "…" }`              | Over 34 MB.                                                                |
 | `415`  | `{ "error": "unsupported_media_type", "message": "…" }` | Not sent as `application/json`.                                            |
-| `409`  | `{ "error": "not_set_up", "message": "…" }`             | What the job needs is not set up on that computer: a printer for labels, a receipt printer that takes ESC/POS, a cash drawer. `message` says what to set up on the companion's page. |
-| `422`  | `{ "error": "invalid_job", "message": "…" }`            | Not a job this companion can print: wrong fields, a file that is not what its `type` says, or something newer than the companion. `message` names the field. |
+| `409`  | `{ "error": "not_set_up", "message": "…" }`             | What the job needs is not set up on that computer: a printer for labels, a receipt printer that takes ESC/POS, a cash drawer. `message` says what to set up on Koshi webPrint's page. |
+| `422`  | `{ "error": "invalid_job", "message": "…" }`            | Not a job this version can print: wrong fields, a file that is not what its `type` says, or something newer than this version. `message` names the field. |
 | `502`  | `{ "error": "print_failed", "message": "…" }`           | The printer did not print it: offline, out of paper, not found, no such paper, a damaged PDF. Show `message`; it is written for the person at the computer. |

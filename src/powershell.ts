@@ -1,5 +1,5 @@
 /**
- * Windows PowerShell, which does the printing on a Windows printer, and the scripts the companion
+ * Windows PowerShell, which does the printing on a Windows printer, and the scripts Koshi webPrint
  * carries inside itself for it.
  */
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -12,11 +12,11 @@ export class PrintError extends Error {}
 let scriptFolder: string | null = null;
 const written = new Map<string, string>();
 
-/** A script written out once per run, from the text a packaged companion carries inside itself. */
+/** A script written out once per run, from the text the packaged program carries inside itself. */
 export function scriptFile(name: string, text: string): string {
   let path = written.get(name);
   if (!path) {
-    scriptFolder ??= mkdtempSync(join(tmpdir(), 'print-companion-'));
+    scriptFolder ??= mkdtempSync(join(tmpdir(), 'koshi-webprint-'));
     path = join(scriptFolder, name);
     writeFileSync(path, text);
     written.set(name, path);

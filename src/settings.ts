@@ -14,13 +14,17 @@ import { testPageHtml } from './documents';
 import { PrintError, type Printer, type WindowsPrinter } from './printers';
 import { testLabelJob } from './raw';
 import type { AgentState } from './state';
+import logo from '../assets/logo.svg' with { type: 'text' };
+
+/** The logo as the browser's tab shows it. */
+const FAVICON = `data:image/svg+xml,${encodeURIComponent(logo.trim())}`;
 
 export interface SettingsOptions {
   state: AgentState;
   version: string;
   log: (message: string) => void;
   listPrinters: () => Promise<WindowsPrinter[]>;
-  /** Prints in turn with everything else the companion prints. */
+  /** Prints in turn with everything else Koshi webPrint prints. */
   print: (job: PrintedJob) => Promise<void>;
   printDocument: (job: PrintedDocumentJob, origin: string | null) => Promise<void>;
   printRaw: (job: PrintedRawJob, printer: Printer) => Promise<void>;
@@ -42,7 +46,7 @@ export const isSettingsPath = (path: string): boolean => path === '/' || path ==
 const PAGE_HEADERS = {
   'Content-Type': 'text/html; charset=utf-8',
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
   'X-Frame-Options': 'DENY',
   'X-Content-Type-Options': 'nosniff',
   // Not no-referrer: with it, Chromium sends this page's own forms with `Origin: null`, and
@@ -98,7 +102,7 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
     }
     state.update((config) => ({ ...config, sites: [...new Set([...config.sites, site])] }));
     log(`settings: ${site} may print`);
-    return back({ tone: 'ok', text: `${site} may now print on this computer. Go back to it: it finds Print Companion by itself, or choose Check again there.` });
+    return back({ tone: 'ok', text: `${site} may now print on this computer. Go back to it: it finds Koshi webPrint by itself, or choose Check again there.` });
   };
 
   const changePrinter = (form: Form): Response => {
@@ -295,6 +299,7 @@ const STYLE = `
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
 main { max-width: 680px; margin: 0 auto; padding: 32px 20px 48px; }
 h1 { font-size: 22px; margin: 0; } h2 { font-size: 16px; margin: 0 0 12px; }
+.brand { display: flex; align-items: center; gap: 12px; margin-bottom: 4px; } .brand svg { width: 44px; height: 44px; flex: none; }
 .muted { color: var(--muted); font-size: 13px; }
 section, .note { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; margin-top: 16px; overflow-wrap: anywhere; }
 a { color: var(--brand); }
@@ -342,7 +347,7 @@ function printerSection(view: SettingsView): string {
   const options = [`<option value=""${selected(!windowsName)}>The default printer${standard ? ` (${escape(standard)})` : ''}</option>`, ...names.map((name) => `<option${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
   const folder =
     current.kind === 'folder'
-      ? `<label class="choice"><input type="radio" name="kind" value="folder" checked> <span><strong>${PRINTER_KIND_LABELS.folder}</strong><span class="muted">Each job is saved as a file, for trying Print Companion out.</span></span></label>
+      ? `<label class="choice"><input type="radio" name="kind" value="folder" checked> <span><strong>${PRINTER_KIND_LABELS.folder}</strong><span class="muted">Each job is saved as a file, for trying Koshi webPrint out.</span></span></label>
       <div class="sub"><label class="field">Folder <input type="text" name="path" value="${escape(current.path)}"></label></div>`
       : '';
   const drawer = current.drawer;
@@ -438,7 +443,7 @@ function sitesSection(view: SettingsView): string {
   const { sites } = view.config;
   const list =
     sites.length === 0
-      ? '<p class="muted">None yet. A web app asks for itself: open it on this computer and choose Connect where it offers Print Companion. Or add its address here.</p>'
+      ? '<p class="muted">None yet. A web app asks for itself: open it on this computer and choose Connect where it offers Koshi webPrint. Or add its address here.</p>'
       : `<ul class="sites">${sites
           .map(
             (site) =>
@@ -464,20 +469,20 @@ export function renderSettings(view: SettingsView): string {
         ? `<div class="note ok" role="status">${escape(view.asked)} may print on this computer already.</div>`
         : '';
   const welcome = view.welcome
-    ? '<div class="note ok" role="status">Print Companion is installed. It runs in the background and starts when you sign in to Windows. Choose the printer below, then connect the web apps that print through it.</div>'
+    ? '<div class="note ok" role="status">Koshi webPrint is installed. It runs in the background and starts when you sign in to Windows. Choose the printer below, then connect the web apps that print through it.</div>'
     : '';
   const notice = view.notice ? `<div class="note ${view.notice.tone}" role="${view.notice.tone === 'error' ? 'alert' : 'status'}">${escape(view.notice.text)}</div>` : '';
   return `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Print Companion</title><style>${STYLE}</style></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Koshi webPrint</title><link rel="icon" type="image/svg+xml" href="${FAVICON}"><style>${STYLE}</style></head>
 <body><main>
-<header><h1>Print Companion</h1><p class="muted">Prints from web apps on this computer, with no print dialog. Version ${escape(view.version)}, running.</p></header>
+<header><div class="brand">${logo.trim().replace('role="img" aria-label="Koshi webPrint"', 'aria-hidden="true"')}<h1>Koshi webPrint</h1></div><p class="muted">Prints from web apps on this computer, with no print dialog. Version ${escape(view.version)}, running.</p></header>
 ${welcome}${notice}${ask}
 ${printerSection(view)}
 ${pagesSection(view)}
 ${labelsSection(view)}
 ${sitesSection(view)}
-<footer class="muted">To remove it, open Windows Settings, then Apps, and uninstall Print Companion.</footer>
+<footer class="muted">To remove it, open Windows Settings, then Apps, and uninstall Koshi webPrint.</footer>
 </main></body>
 </html>`;
 }

@@ -1,5 +1,5 @@
 /**
- * Builds dist/print-companion-setup.exe: the companion and its own installer in one program, with
+ * Builds dist/koshi-webprint-setup.exe: Koshi webPrint and its own installer in one program, with
  * its icon (assets/) and no console window. Run with `bun run package` on any computer with Bun.
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -15,7 +15,7 @@ mkdirSync(dist, { recursive: true });
 const icon = join(dist, 'icon.ico');
 writeFileSync(icon, icoFromPngs(['icon-48.png', 'icon-256.png'].map((name) => readFileSync(join(icons, name)))));
 
-const outfile = join(dist, 'print-companion-setup.exe');
+const outfile = join(dist, 'koshi-webprint-setup.exe');
 const command = [
   process.execPath,
   'build',
@@ -25,7 +25,7 @@ const command = [
   '--target=bun-windows-x64',
   '--windows-hide-console',
   `--windows-icon=${icon}`,
-  '--windows-title=Print Companion',
+  '--windows-title=Koshi webPrint',
   '--windows-publisher=KSM',
   `--windows-version=${manifest.version}.0`,
   '--windows-description=Prints from web apps without a print dialog',

@@ -8,18 +8,31 @@
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { readConfig, writeConfig, type AgentConfigInput } from './config';
+import { oldConfigPath, readConfig, writeConfig, type AgentConfigInput } from './config';
 import { runPowerShell } from './powershell';
 import { AGENT_HEADER } from './protocol';
 
-export const APP_NAME = 'Print Companion';
-export const EXE_NAME = 'print-companion.exe';
-const UNINSTALL_ID = 'PrintCompanion';
+/** What the app goes by on Windows: its folder, its program, its entry in Settings > Apps. */
+export interface Names {
+  app: string;
+  exe: string;
+  uninstallId: string;
+}
+
+const NAMES: Names = { app: 'Koshi webPrint', exe: 'koshi-webprint.exe', uninstallId: 'KoshiWebPrint' };
+/** What it went by before 0.6.0. A new install takes the place of one under these names. */
+export const OLD_NAMES: Names = { app: 'Print Companion', exe: 'print-companion.exe', uninstallId: 'PrintCompanion' };
+
+export const APP_NAME = NAMES.app;
+export const EXE_NAME = NAMES.exe;
 const PUBLISHER = 'KSM';
 
 export class InstallError extends Error {}
 
 export interface Places {
+  /** Its name in the Start menu, in Settings > Apps and among what starts at sign-in. */
+  name: string;
+  uninstallId: string;
   programDir: string;
   exe: string;
   shortcut: string;
@@ -28,19 +41,21 @@ export interface Places {
 }
 
 /**
- * Where an install goes, for this Windows user. `PRINT_COMPANION_SANDBOX` puts all of it under one
+ * Where an install goes, for this Windows user. `KOSHI_WEBPRINT_SANDBOX` puts all of it under one
  * folder and a registry key of its own, to try installing without touching the real places.
  */
-export function installPlaces(env: Record<string, string | undefined> = process.env): Places {
-  const sandbox = env.PRINT_COMPANION_SANDBOX;
+export function installPlaces(env: Record<string, string | undefined> = process.env, names: Names = NAMES): Places {
+  const sandbox = env.KOSHI_WEBPRINT_SANDBOX;
   const programs = sandbox ? join(sandbox, 'Programs') : join(env.LOCALAPPDATA ?? '', 'Programs');
   const startMenu = sandbox ? join(sandbox, 'Start Menu') : join(env.APPDATA ?? '', 'Microsoft', 'Windows', 'Start Menu', 'Programs');
-  const programDir = join(programs, APP_NAME);
+  const programDir = join(programs, names.app);
   return {
+    name: names.app,
+    uninstallId: names.uninstallId,
     programDir,
-    exe: join(programDir, EXE_NAME),
-    shortcut: join(startMenu, `${APP_NAME}.lnk`),
-    registryRoot: sandbox ? 'HKCU:\\Software\\Print Companion Sandbox' : 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion',
+    exe: join(programDir, names.exe),
+    shortcut: join(startMenu, `${names.app}.lnk`),
+    registryRoot: sandbox ? `HKCU:\\Software\\${names.app} Sandbox` : 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion',
   };
 }
 
@@ -63,12 +78,12 @@ export interface RegistryValue {
 
 /** What the install writes in the registry, all under the user's own part of it. */
 export function registryValues(places: Places, version: string, sizeKb: number, configPath: string | null, today = new Date()): RegistryValue[] {
-  const app = `${places.registryRoot}\\Uninstall\\${UNINSTALL_ID}`;
+  const app = `${places.registryRoot}\\Uninstall\\${places.uninstallId}`;
   const string = (key: string, name: string, value: string): RegistryValue => ({ key, name, value, type: 'String' });
   const dword = (name: string, value: number): RegistryValue => ({ key: app, name, value, type: 'DWord' });
   return [
-    string(`${places.registryRoot}\\Run`, APP_NAME, agentCommand(places.exe, 'run', configPath)),
-    string(app, 'DisplayName', APP_NAME),
+    string(`${places.registryRoot}\\Run`, places.name, agentCommand(places.exe, 'run', configPath)),
+    string(app, 'DisplayName', places.name),
     string(app, 'DisplayVersion', version),
     string(app, 'Publisher', PUBLISHER),
     string(app, 'DisplayIcon', `${places.exe},0`),
@@ -97,7 +112,7 @@ async function setRegistry(values: RegistryValue[]): Promise<void> {
     ],
     30_000,
     { PC_VALUES: JSON.stringify(values) },
-    'Print Companion could not be added to Windows',
+    'Koshi webPrint could not be added to Windows',
   );
 }
 
@@ -109,8 +124,8 @@ async function removeRegistry(places: Places): Promise<void> {
       if (Test-Path -LiteralPath $env:PC_APP) { Remove-Item -LiteralPath $env:PC_APP -Recurse -Force }`,
     ],
     30_000,
-    { PC_RUN: `${places.registryRoot}\\Run`, PC_NAME: APP_NAME, PC_APP: `${places.registryRoot}\\Uninstall\\${UNINSTALL_ID}` },
-    'Print Companion could not be taken out of Windows',
+    { PC_RUN: `${places.registryRoot}\\Run`, PC_NAME: places.name, PC_APP: `${places.registryRoot}\\Uninstall\\${places.uninstallId}` },
+    `${places.name} could not be taken out of Windows`,
   );
 }
 
@@ -124,7 +139,7 @@ async function createShortcut(places: Places, configPath: string | null): Promis
       $link.Arguments = $env:PC_ARGS
       $link.WorkingDirectory = $env:PC_DIR
       $link.IconLocation = "$($env:PC_EXE),0"
-      $link.Description = 'Choose the printer and the sites of Print Companion'
+      $link.Description = 'Choose the printer and the sites of Koshi webPrint'
       $link.Save()`,
     ],
     30_000,
@@ -145,7 +160,7 @@ async function stopInstalled(places: Places): Promise<void> {
     ],
     30_000,
     { PC_NAME: basename(places.exe, '.exe'), PC_EXE: places.exe, PC_SELF: String(process.pid) },
-    'The running Print Companion could not be stopped',
+    `The running ${places.name} could not be stopped`,
   );
 }
 
@@ -154,7 +169,7 @@ async function startAgent(exe: string, configPath: string | null): Promise<void>
     ['-Command', 'Start-Process -FilePath $env:PC_EXE -ArgumentList $env:PC_ARGS -WorkingDirectory $env:PC_DIR'],
     30_000,
     { PC_EXE: exe, PC_ARGS: agentArgs('run', configPath), PC_DIR: dirname(exe) },
-    'Print Companion could not be started',
+    'Koshi webPrint could not be started',
   );
 }
 
@@ -207,7 +222,7 @@ export async function ensureRunning(places: Places, configPath: string, customCo
   const { port } = readConfig(configPath);
   if (await runningVersion(port)) return;
   await startAgent(existsSync(places.exe) ? places.exe : process.execPath, customConfig ? configPath : null);
-  if (!(await waitForAgent(port))) throw new InstallError(`Print Companion did not start. Another program may be using port ${port}: set it up with another port (setup --port).`);
+  if (!(await waitForAgent(port))) throw new InstallError(`Koshi webPrint did not start. Another program may be using port ${port}: set it up with another port (setup --port).`);
 }
 
 /* ---------------------------------- install ---------------------------------- */
@@ -224,15 +239,17 @@ export interface InstallOptions {
 
 /** Installs this program for the Windows user, or puts it in place of an older one, and starts it. */
 export async function install({ places, configPath, customConfig, version, setup }: InstallOptions): Promise<void> {
-  if (process.platform !== 'win32') throw new InstallError('Print Companion installs on Windows only.');
+  if (process.platform !== 'win32') throw new InstallError('Koshi webPrint installs on Windows only.');
   const config = customConfig ? configPath : null;
+  const former = formerInstall();
+  if (former) await replaceFormer(former, configPath, customConfig);
   if (!samePath(process.execPath, places.exe)) {
     await stopInstalled(places);
     mkdirSync(places.programDir, { recursive: true });
     try {
       copyFileSync(process.execPath, places.exe);
     } catch (error) {
-      throw new InstallError(`Print Companion could not be put in ${places.programDir} (${error instanceof Error ? error.message : String(error)}). Close it if it is open, and try again.`);
+      throw new InstallError(`Koshi webPrint could not be put in ${places.programDir} (${error instanceof Error ? error.message : String(error)}). Close it if it is open, and try again.`);
     }
   } else if (setup) {
     // A new setup for the agent that runs: start it again to use it.
@@ -246,7 +263,8 @@ export async function install({ places, configPath, customConfig, version, setup
 
 /* --------------------------------- uninstall --------------------------------- */
 
-const OWN_FILES = ['print-companion.json', 'print-companion.log', 'print-companion.log.old'];
+const OWN_FILES = ['koshi-webprint.json', 'koshi-webprint.log', 'koshi-webprint.log.old'];
+const OLD_FILES = ['print-companion.json', 'print-companion.log', 'print-companion.log.old'];
 
 /** Removes the folder if nothing else is left in it. */
 function removeIfEmpty(folder: string): void {
@@ -263,7 +281,7 @@ function removeIfEmpty(folder: string): void {
  * program, Windows deletes it a moment after it ends.
  */
 export async function uninstall(places: Places, configPath: string, isDefaultConfig: boolean): Promise<void> {
-  if (basename(places.exe) !== EXE_NAME || basename(places.programDir) !== APP_NAME) throw new InstallError('That is not where Print Companion is installed.');
+  if (basename(places.exe) !== EXE_NAME || basename(places.programDir) !== APP_NAME) throw new InstallError('That is not where Koshi webPrint is installed.');
   await stopInstalled(places);
   await removeRegistry(places);
   rmSync(places.shortcut, { force: true });
@@ -277,5 +295,39 @@ export async function uninstall(places: Places, configPath: string, isDefaultCon
   } else {
     rmSync(places.exe, { force: true });
     removeIfEmpty(places.programDir);
+  }
+}
+
+/* ------------------------------- the old name -------------------------------- */
+
+/** An install from before 0.6.0, when the app was called Print Companion, or `null` when there is none. */
+export function formerInstall(env: Record<string, string | undefined> = process.env): Places | null {
+  const old = installPlaces(env, OLD_NAMES);
+  return existsSync(old.exe) ? old : null;
+}
+
+/**
+ * Takes the place of Print Companion: stops it, keeps its setup (the printers, and the sites
+ * allowed to print) when there is none under the new name yet, and takes the old program, its
+ * Start menu entry and its entries in the registry away.
+ */
+async function replaceFormer(old: Places, configPath: string, customConfig: boolean): Promise<void> {
+  await stopInstalled(old);
+  const oldConfig = oldConfigPath();
+  if (!customConfig && existsSync(oldConfig)) {
+    if (!existsSync(configPath)) {
+      mkdirSync(dirname(configPath), { recursive: true });
+      copyFileSync(oldConfig, configPath);
+    }
+    for (const file of OLD_FILES) rmSync(join(dirname(oldConfig), file), { force: true });
+    removeIfEmpty(dirname(oldConfig));
+  }
+  await removeRegistry(old);
+  rmSync(old.shortcut, { force: true });
+  try {
+    rmSync(old.exe, { force: true });
+    removeIfEmpty(old.programDir);
+  } catch {
+    // Still held by Windows a moment after it stopped. It no longer starts, so it does no harm.
   }
 }

@@ -121,7 +121,7 @@ export async function htmlToPdf(html: string, outFile: string, origin: string | 
         : new Response('Not found', { status: 404 }),
   });
   // A profile of its own, thrown away after: none of the person's sign-ins, nothing kept.
-  const profile = mkdtempSync(join(tmpdir(), 'print-companion-browser-'));
+  const profile = mkdtempSync(join(tmpdir(), 'koshi-webprint-browser-'));
   try {
     const child = Bun.spawn(
       [
@@ -229,7 +229,7 @@ export function describePrinter(printerName?: string): Promise<PrinterDescriptio
  * with a printer that writes files, such as Microsoft Print to PDF.
  */
 export async function printDocumentOnWindows(job: PrintedDocumentJob, printerName: string | undefined, origin: string | null, outFile?: string): Promise<void> {
-  const folder = mkdtempSync(join(tmpdir(), 'print-companion-doc-'));
+  const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-doc-'));
   try {
     let file: string;
     let settings: WindowsDocumentJob;
@@ -296,7 +296,7 @@ h1 { margin: 0; font-size: 24pt; color: #0f6b5c; }
 .sizes p { margin: 1mm 0; }
 .foot { margin-top: 6mm; padding-top: 3mm; border-top: 0.2mm solid #d9dee3; font-size: 9pt; color: #5d6874; }
 </style></head><body><div class="frame">
-<h1>Print Companion</h1>
+<h1>Koshi webPrint</h1>
 <p class="kicker">Test page</p>
 <p>PDFs, pictures and web pages print like this on <strong>${attribute(printerName)}</strong>. The green frame keeps 12 mm from the edges of the paper: if a side of it is missing, the printer cannot print that close to the edge.</p>
 <div class="swatches">${swatch('#00a3e0', 'Cyan')}${swatch('#d6007e', 'Magenta')}${swatch('#ffd100', 'Yellow')}${swatch('#000', 'Black')}${swatch('#0f6b5c', 'Green')}</div>

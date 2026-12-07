@@ -28,7 +28,7 @@ export function rawBytes(job: PrintedRawJob): Uint8Array {
  * Windows writes the bytes there instead of sending them to the printer.
  */
 export async function printRawOnWindows(job: PrintedRawJob, printerName?: string, outFile?: string): Promise<void> {
-  const folder = mkdtempSync(join(tmpdir(), 'print-companion-raw-'));
+  const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-raw-'));
   const data = join(folder, 'commands.bin');
   writeFileSync(data, job.raw.bytes);
   try {
@@ -74,7 +74,7 @@ export function drawerJob(drawer: DrawerConfig): PrintedRawJob {
 export const TEST_LABEL_LANGUAGES = ['zpl', 'epl', 'tspl', 'cpcl'] as const satisfies readonly LabelLanguage[];
 
 /**
- * A label to check a label printer with, in its language: a frame, the companion's name and when
+ * A label to check a label printer with, in its language: a frame, Koshi webPrint's name and when
  * it printed, within 50 by 25 mm at 203 dots per inch, on the labels the printer is set up for.
  * Null for a language with no test label.
  */
@@ -82,11 +82,11 @@ export function testLabelJob(language: LabelLanguage, printedAt: string): Printe
   // Label printers' built-in fonts print plain ASCII; quotes would end a field in some languages.
   const when = toAscii(printedAt).replace(/["\\^~]/g, '');
   const lines: Partial<Record<LabelLanguage, string[]>> = {
-    zpl: ['^XA', '^FO20,20^GB360,160,3^FS', '^FO40,40^A0N,32,32^FDPrint Companion^FS', '^FO40,85^A0N,24,24^FDTest label^FS', `^FO40,125^A0N,20,20^FD${when}^FS`, '^XZ'],
+    zpl: ['^XA', '^FO20,20^GB360,160,3^FS', '^FO40,40^A0N,32,32^FDKoshi webPrint^FS', '^FO40,85^A0N,24,24^FDTest label^FS', `^FO40,125^A0N,20,20^FD${when}^FS`, '^XZ'],
     // A blank line first ends anything left half-sent; N clears the printer's image of the label.
-    epl: ['', 'N', 'X20,20,3,380,180', 'A40,40,0,4,1,1,N,"Print Companion"', 'A40,85,0,3,1,1,N,"Test label"', `A40,125,0,2,1,1,N,"${when}"`, 'P1'],
-    tspl: ['CLS', 'BOX 20,20,380,180,3', 'TEXT 40,40,"3",0,1,1,"Print Companion"', 'TEXT 40,85,"2",0,1,1,"Test label"', `TEXT 40,125,"1",0,1,1,"${when}"`, 'PRINT 1,1'],
-    cpcl: ['! 0 200 200 210 1', 'BOX 20 20 380 180 3', 'TEXT 4 0 40 30 Print Companion', 'TEXT 7 0 40 95 Test label', `TEXT 7 0 40 130 ${when}`, 'FORM', 'PRINT'],
+    epl: ['', 'N', 'X20,20,3,380,180', 'A40,40,0,4,1,1,N,"Koshi webPrint"', 'A40,85,0,3,1,1,N,"Test label"', `A40,125,0,2,1,1,N,"${when}"`, 'P1'],
+    tspl: ['CLS', 'BOX 20,20,380,180,3', 'TEXT 40,40,"3",0,1,1,"Koshi webPrint"', 'TEXT 40,85,"2",0,1,1,"Test label"', `TEXT 40,125,"1",0,1,1,"${when}"`, 'PRINT 1,1'],
+    cpcl: ['! 0 200 200 210 1', 'BOX 20 20 380 180 3', 'TEXT 4 0 40 30 Koshi webPrint', 'TEXT 7 0 40 95 Test label', `TEXT 7 0 40 130 ${when}`, 'FORM', 'PRINT'],
   };
   const text = lines[language];
   if (!text) return null;

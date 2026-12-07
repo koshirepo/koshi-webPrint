@@ -1,6 +1,6 @@
 /**
  * How the agent is set up: which sites may print through it, and on what. Kept in a small JSON
- * file in the Windows user's local app data, written by `print-companion setup`.
+ * file in the Windows user's local app data, written by `koshi-webprint setup`.
  */
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -124,8 +124,14 @@ export function pagePrinterOf(config: Pick<AgentConfig, 'printer' | 'pages'>): P
   return { kind: 'windows' };
 }
 
-/** Where the setup is kept unless `--config` or `PRINT_COMPANION_CONFIG` says otherwise. */
+/** Where the setup is kept unless `--config` or `KOSHI_WEBPRINT_CONFIG` says otherwise. */
 export function defaultConfigPath(): string {
+  const base = process.env.LOCALAPPDATA;
+  return base ? join(base, 'Koshi webPrint', 'koshi-webprint.json') : join(homedir(), '.koshi-webprint', 'koshi-webprint.json');
+}
+
+/** Where the setup was kept before 0.6.0, when the app was called Print Companion. */
+export function oldConfigPath(): string {
   const base = process.env.LOCALAPPDATA;
   return base ? join(base, 'Print Companion', 'print-companion.json') : join(homedir(), '.print-companion', 'print-companion.json');
 }

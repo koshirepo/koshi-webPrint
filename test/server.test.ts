@@ -16,7 +16,7 @@ interface AgentSetup {
   labels?: FakeOptions;
 }
 
-/** A companion whose printers keep what they are sent: the counter's, the office's, the labels', and any a job names. */
+/** Koshi webPrint whose printers keep what they are sent: the counter's, the office's, the labels', and any a job names. */
 function agent({ print, printDocument, counter = {}, labels }: AgentSetup = {}) {
   const sent = sentLists();
   const named = (name: string) => fakePrinter(name, sent, { print, printDocument });
@@ -48,7 +48,7 @@ describe('who may use the agent', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('access-control-allow-origin')).toBe(SITE);
     expect(await response.json()).toEqual({
-      agent: 'print-companion',
+      agent: 'koshi-webprint',
       version: '9.9.9',
       protocol: 1,
       features: ['lines', 'pdf', 'image', 'html', 'printers', 'page-options', 'raw', 'drawer', 'printer-status'],
@@ -104,7 +104,7 @@ describe('who may use the agent', () => {
   test('every answer says it comes from the agent, so the installer can tell it from another program', async () => {
     const { handle } = agent();
     for (const response of [await handle(request('/status')), await handle(request('/', { origin: null })), await handle(request('/status', { origin: 'https://evil.example.net' }))]) {
-      expect(response.headers.get('x-print-companion')).toBe('9.9.9');
+      expect(response.headers.get('x-koshi-webprint')).toBe('9.9.9');
     }
   });
 
@@ -352,7 +352,7 @@ describe('printing', () => {
     expect(printed).toHaveLength(0);
   });
 
-  test('a job the companion does not understand is refused, saying what is wrong', async () => {
+  test('a job Koshi webPrint does not understand is refused, saying what is wrong', async () => {
     const { handle, printed } = agent();
     expect((await handle(post('{ nope'))).status).toBe(400);
     expect((await handle(post({ title: 'x', lines: [{ kind: 'barcode' }] }))).status).toBe(422);

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "print-companion",
+      "name": "koshi-webprint",
       "dependencies": {
         "zod": "^4.6.7",
       },

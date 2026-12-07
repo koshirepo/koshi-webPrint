@@ -1,26 +1,26 @@
 /**
- * What Print Companion accepts and answers: the contract with every web app that prints through it.
- * PROTOCOL.md says the same for people; `client/print-companion.ts` is a ready client for apps.
+ * What Koshi webPrint accepts and answers: the contract with every web app that prints through it.
+ * PROTOCOL.md says the same for people; `client/koshi-webprint.ts` is a ready client for apps.
  *
  * A web app sends a document already laid out: as lines (a receipt, a slip), as a finished PDF,
  * picture or web page (a certificate, a report), or in the printer's own commands (ESC/POS for a
- * receipt printer, ZPL or TSPL for a label printer). The companion only puts it on paper (a page
+ * receipt printer, ZPL or TSPL for a label printer). Koshi webPrint only puts it on paper (a page
  * printer, a receipt roll, a label printer, a file), so how a document looks is the app's to
- * decide, and changes to it never need a new companion on every computer.
+ * decide, and changes to it never need a new version on every computer.
  *
  * `PROTOCOL` is raised only when something an older app relies on changes. What is added, such as
  * a new kind of document, is announced in the status's `features` instead.
  */
 import { z } from 'zod';
 
-/** What the companion calls itself in its status, so an app knows it reached the companion and not something else. */
-export const AGENT_NAME = 'print-companion';
-/** Raised when what the companion accepts changes in a way an older app or companion cannot follow. */
+/** What Koshi webPrint calls itself in its status, so an app knows it reached Koshi webPrint and not something else. */
+export const AGENT_NAME = 'koshi-webprint';
+/** Raised when what Koshi webPrint accepts changes in a way an older app or an older Koshi webPrint cannot follow. */
 export const PROTOCOL = 1;
-/** Where the companion listens unless it was set up otherwise. */
+/** Where Koshi webPrint listens unless it was set up otherwise. */
 export const DEFAULT_PORT = 17777;
-/** Every answer carries it, with the companion's version: how its installer finds it running. */
-export const AGENT_HEADER = 'X-Print-Companion';
+/** Every answer carries it, with Koshi webPrint's version: how its installer finds it running. */
+export const AGENT_HEADER = 'X-Koshi-WebPrint';
 
 export const PRINT_ALIGNS = ['left', 'center', 'right'] as const;
 
@@ -47,7 +47,7 @@ export const printLine = z.discriminatedUnion('kind', [
 ]);
 /** A line as an app writes it: the defaults may be left out. */
 export type PrintLine = z.input<typeof printLine>;
-/** A line as the companion reads it, with every default filled in. */
+/** A line as Koshi webPrint reads it, with every default filled in. */
 export type PrintedLine = z.output<typeof printLine>;
 
 export const MAX_PRINT_COPIES = 5;
@@ -245,7 +245,7 @@ export const PRINTER_KIND_LABELS: Record<PrinterKind, string> = {
   folder: 'Saved to a folder (no printer)',
 };
 
-/** What this companion does, beyond printing the lines every version prints. An app checks before it sends. */
+/** What this version does, beyond printing the lines every version prints. An app checks before it sends. */
 export const FEATURES = ['lines', 'pdf', 'image', 'html', 'printers', 'page-options', 'raw', 'drawer', 'printer-status'] as const;
 export type Feature = (typeof FEATURES)[number];
 
@@ -299,7 +299,7 @@ export function testPrintJob(printedAt: string): PrintJob {
   return {
     title: 'Test page',
     lines: [
-      { kind: 'text', text: 'Print Companion', align: 'center', bold: true, large: true },
+      { kind: 'text', text: 'Koshi webPrint', align: 'center', bold: true, large: true },
       { kind: 'rule' },
       { kind: 'text', text: 'TEST PAGE', align: 'center', bold: true },
       { kind: 'text', text: 'Documents will print like this.', align: 'center' },

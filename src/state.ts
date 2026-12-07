@@ -1,6 +1,6 @@
 /**
- * The companion's setup while it runs. Requests read it each time, so a change made on the
- * settings page applies to the next job, without starting the companion again.
+ * Koshi webPrint's setup while it runs. Requests read it each time, so a change made on the
+ * settings page applies to the next job, without starting Koshi webPrint again.
  */
 import { agentConfig, pagePrinterOf, writeConfig, type AgentConfig, type AgentConfigInput, type LabelPrinterConfig, type PagePrinterConfig } from './config';
 import { labelPrinterFor, pagePrinterFor, printerFor, type Printer } from './printers';
@@ -13,7 +13,7 @@ export interface AgentState {
   readonly pages: Printer;
   /** Where label printers' commands print; null when none is set up. */
   readonly labels: Printer | null;
-  /** Saves a changed setup and starts using it. The port stays as it is until the companion starts again. */
+  /** Saves a changed setup and starts using it. The port stays as it is until Koshi webPrint starts again. */
   update: (change: (current: AgentConfig) => AgentConfigInput) => AgentConfig;
 }
 

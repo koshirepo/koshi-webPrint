@@ -1,5 +1,5 @@
 # Sends a printer's own commands (ESC/POS, ZPL, TSPL...) to a Windows printer as they are, past its
-# driver, and says what Windows knows of a printer's state. Run by Print Companion:
+# driver, and says what Windows knows of a printer's state. Run by Koshi webPrint:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File windows-raw.ps1 -Data commands.bin -Title "Label 42" [-Copies 2] [-Printer "Name"] [-OutFile out.bin]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File windows-raw.ps1 -Status [-Printer "Name"]
 # The bytes go to Windows' queue as RAW, which a printer's driver hands on untouched. Drivers of the
@@ -8,7 +8,7 @@
 # computer's own code page.
 param(
   [string]$Data = '',
-  [string]$Title = 'Print Companion',
+  [string]$Title = 'Koshi webPrint',
   [int]$Copies = 1,
   [string]$Printer = '',
   [string]$OutFile = '',
@@ -23,7 +23,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
 
-public static class PrintCompanionRaw {
+public static class KoshiWebPrintRaw {
   [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
   public class DocInfo { public string pDocName; public string pOutputFile; public string pDatatype; }
 
@@ -68,7 +68,7 @@ public static class PrintCompanionRaw {
     if (OpenPrinter(name, out handle, IntPtr.Zero)) return handle;
     int error = Marshal.GetLastWin32Error();
     if (error == ERROR_INVALID_PRINTER_NAME) return IntPtr.Zero;
-    throw new Exception("Windows did not let Print Companion use '" + name + "': " + new Win32Exception(error).Message);
+    throw new Exception("Windows did not let Koshi webPrint use '" + name + "': " + new Win32Exception(error).Message);
   }
 
   /** What GetPrinter or GetPrinterDriver fills in, in a buffer of the size it asks for. */
@@ -161,23 +161,23 @@ public static class PrintCompanionRaw {
 '@
 
 try {
-  # Compiled once for each run of the companion, beside this script, and loaded from there after.
-  if (-not ('PrintCompanionRaw' -as [type])) {
-    $dll = Join-Path $PSScriptRoot 'PrintCompanionRaw.dll'
+  # Compiled once for each run of Koshi webPrint, beside this script, and loaded from there after.
+  if (-not ('KoshiWebPrintRaw' -as [type])) {
+    $dll = Join-Path $PSScriptRoot 'KoshiWebPrintRaw.dll'
     if (-not (Test-Path -LiteralPath $dll)) {
-      $fresh = Join-Path $PSScriptRoot ('PrintCompanionRaw-' + [Guid]::NewGuid().ToString('N') + '.dll')
+      $fresh = Join-Path $PSScriptRoot ('KoshiWebPrintRaw-' + [Guid]::NewGuid().ToString('N') + '.dll')
       Add-Type -TypeDefinition $source -OutputAssembly $fresh -OutputType Library
       # Another run may have put one there first; this one then loads its own.
       try { Move-Item -LiteralPath $fresh -Destination $dll -ErrorAction Stop } catch { $dll = $fresh }
     }
-    if (-not ('PrintCompanionRaw' -as [type])) { Add-Type -Path $dll }
+    if (-not ('KoshiWebPrintRaw' -as [type])) { Add-Type -Path $dll }
   }
   if ($Status) {
-    [Console]::Out.Write([PrintCompanionRaw]::State($Printer))
+    [Console]::Out.Write([KoshiWebPrintRaw]::State($Printer))
     exit 0
   }
   $bytes = [System.IO.File]::ReadAllBytes($Data)
-  [PrintCompanionRaw]::Send($Printer, $Title, $bytes, [Math]::Max(1, $Copies), $OutFile)
+  [KoshiWebPrintRaw]::Send($Printer, $Title, $bytes, [Math]::Max(1, $Copies), $OutFile)
 }
 catch {
   $problem = $_.Exception

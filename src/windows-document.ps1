@@ -1,5 +1,5 @@
 # Prints a PDF or a picture on a Windows printer through its driver, page by page, without a
-# dialog. Run by Print Companion:
+# dialog. Run by Koshi webPrint:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File windows-document.ps1 -Job job.json -Document file.pdf [-Printer "Name"] [-OutFile out.pdf]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File windows-document.ps1 -Describe [-Printer "Name"]
 # PDF pages are drawn by Windows' own PDF engine (Windows.Data.Pdf, Windows 10 and later), each as
@@ -91,7 +91,7 @@ try {
     [void]$pages.Add(@{ Index = 0; Width = $picture.Width / $dpiX * 100; Height = $picture.Height / $dpiY * 100 })
     function Get-Picture($entry, [int]$widthPx, [int]$heightPx) { return $picture }
   }
-  else { throw "Print Companion cannot print a document of type '$($data.type)'." }
+  else { throw "Koshi webPrint cannot print a document of type '$($data.type)'." }
   if ($pages.Count -eq 0) { throw 'The document has no pages.' }
 
   # ------------------------------------------------------------------ the printer
