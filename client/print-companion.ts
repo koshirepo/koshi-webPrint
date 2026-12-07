@@ -2,14 +2,16 @@
  * A ready client for web apps that print through Print Companion. One file with no dependencies:
  * copy it into the app, or import it from this repository.
  *
- *   import { check, connectUrl, DOWNLOAD_URL, print, printPdf } from './print-companion';
+ *   import { check, connectUrl, DOWNLOAD_URL, openDrawer, print, printPdf, printRaw } from './print-companion';
  *
  *   const found = await check();
  *   if (found.state === 'not-installed') window.open(DOWNLOAD_URL);   // then the person runs it
  *   if (found.state === 'not-connected') window.open(connectUrl());   // the person allows this site
  *   if (found.state === 'ready') {
  *     await print({ title: 'Receipt 42', lines: [{ kind: 'text', text: 'Hello' }] });
+ *     if (found.status.printer.drawer) await openDrawer();
  *     await printPdf(await (await fetch('/certificates/42.pdf')).blob(), { title: 'Certificate', page: { size: 'A4', orientation: 'landscape' } });
+ *     await printRaw('zpl', '^XA^FO40,40^A0N,40,40^FDShelf A-12^FS^XZ', { title: 'Label A-12' });
  *   }
  *
  * PROTOCOL.md describes what it sends, for apps that would rather write their own.
@@ -83,10 +85,30 @@ export interface DocumentJob {
   printer?: string;
 }
 
+/**
+ * A printer's own language. `escpos` prints on the printer for receipts, the label languages
+ * (`zpl`, `epl`, `tspl`, `cpcl`, `dpl`, `sbpl`) on the printer for labels; `escp` (dot-matrix) and
+ * `pcl` only on a printer the job names.
+ */
+export type RawLanguage = 'escpos' | 'zpl' | 'epl' | 'tspl' | 'cpcl' | 'dpl' | 'sbpl' | 'escp' | 'pcl';
+export type LabelLanguage = 'zpl' | 'epl' | 'tspl' | 'cpcl' | 'dpl' | 'sbpl';
+
+/**
+ * The printer's own commands, sent byte for byte: as base64 `data`, or as `text` with one byte
+ * per character (each one of the first 256: `\x1b` is ESC). Needs the `raw` feature.
+ */
+export interface RawJob {
+  title: string;
+  raw: { language: RawLanguage; data: string } | { language: RawLanguage; text: string };
+  copies?: number;
+  /** A printer by its name, from `getPrinters()`. Left out: the printer for receipts or for labels, by language. */
+  printer?: string;
+}
+
 export type PrinterKind = 'windows' | 'network' | 'folder';
 
-/** What a companion can print. One older than documents has `lines` alone, or no list at all. */
-export type Feature = 'lines' | 'pdf' | 'image' | 'html' | 'printers' | 'page-options';
+/** What a companion can do. One older than documents has `lines` alone, or no list at all. */
+export type Feature = 'lines' | 'pdf' | 'image' | 'html' | 'printers' | 'page-options' | 'raw' | 'drawer' | 'printer-status';
 
 /** What the companion says about itself. */
 export interface CompanionStatus {
@@ -94,10 +116,12 @@ export interface CompanionStatus {
   version: string;
   protocol: number;
   features: Feature[];
-  /** Where receipts print. */
-  printer: { kind: PrinterKind; name: string };
+  /** Where receipts print. `escpos`: it takes ESC/POS commands; `drawer`: a cash drawer is plugged into it. */
+  printer: { kind: PrinterKind; name: string; escpos: boolean; drawer: boolean };
   /** Where documents print. */
   pages: { kind: PrinterKind; name: string };
+  /** Where label printers' commands print; null when none is set up. */
+  labels: { kind: PrinterKind; name: string; language: LabelLanguage } | null;
 }
 
 /** The printers on the computer, for an app that lets people choose one per kind of job. */
@@ -105,6 +129,22 @@ export interface PrinterList {
   printers: { name: string; default: boolean }[];
   printer: CompanionStatus['printer'];
   pages: CompanionStatus['pages'];
+  labels: CompanionStatus['labels'];
+}
+
+/** What can be wrong with a printer. `paper-low` and `ink-low` do not stop it printing yet. */
+export type PrinterProblem = 'not-found' | 'offline' | 'paused' | 'paper-out' | 'paper-jam' | 'cover-open' | 'ribbon-out' | 'ink-out' | 'output-full' | 'error' | 'paper-low' | 'ink-low';
+
+/** How a printer is, as far as it tells. Needs the `printer-status` feature. */
+export interface PrinterCondition {
+  printer: { kind: PrinterKind; name: string };
+  /** Whether it can print now; null when it does not say. */
+  ready: boolean | null;
+  problems: PrinterProblem[];
+  /** Jobs waiting in Windows' queue for it; null for a printer without one. */
+  jobs: number | null;
+  /** In words, for the person at the computer. */
+  message: string;
 }
 
 /** Whether the companion found can print what the app is about to send. */
@@ -131,9 +171,10 @@ export interface CompanionOptions {
  * - `unreachable`: no answer this page may read. It is not running, it does not let this site print, or the browser kept the page from reaching this computer;
  * - `not-companion`: something else answered on the port, or a companion too old for this client;
  * - `rejected`: it would not take the job as written (the message says why);
+ * - `not-set-up`: what the job needs is not set up on that computer: a label printer, a cash drawer, a receipt printer that takes ESC/POS (the message says what to do);
  * - `print-failed`: it took the job but the printer did not print it (out of paper, offline, jammed).
  */
-export type PrintCompanionErrorCode = 'unreachable' | 'not-companion' | 'rejected' | 'print-failed';
+export type PrintCompanionErrorCode = 'unreachable' | 'not-companion' | 'rejected' | 'not-set-up' | 'print-failed';
 
 export class PrintCompanionError extends Error {
   constructor(
@@ -187,8 +228,23 @@ export async function getStatus(options: CompanionOptions = {}): Promise<Compani
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok || !isStatus(body)) throw new PrintCompanionError('not-companion', `Something other than Print Companion answered on port ${options.port ?? DEFAULT_PORT}.`);
   if (body.protocol !== PROTOCOL) throw new PrintCompanionError('not-companion', `This Print Companion (${body.version}) speaks another version of the protocol. Install the current one.`);
-  // One from before documents prints lines alone, on its one printer.
-  return { ...body, features: Array.isArray(body.features) ? body.features : ['lines'], pages: body.pages ?? body.printer };
+  // One from before documents prints lines alone, on its one printer; one from before printer
+  // commands has no label printer, and says nothing of ESC/POS or a drawer.
+  return {
+    ...body,
+    features: Array.isArray(body.features) ? body.features : ['lines'],
+    printer: { ...body.printer, escpos: body.printer.escpos ?? false, drawer: body.printer.drawer ?? false },
+    pages: body.pages ?? { kind: body.printer.kind, name: body.printer.name },
+    labels: body.labels ?? null,
+  };
+}
+
+/** What a failed request's answer says, as an error to throw. */
+async function failure(response: Response, fallback: string): Promise<PrintCompanionError> {
+  const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
+  const message = typeof body?.message === 'string' ? body.message : fallback;
+  const code: PrintCompanionErrorCode = response.status === 502 ? 'print-failed' : response.status === 409 ? 'not-set-up' : response.status === 403 ? 'unreachable' : response.status === 404 ? 'not-companion' : 'rejected';
+  return new PrintCompanionError(code, message);
 }
 
 /**
@@ -215,15 +271,12 @@ export async function check(options: CompanionOptions = {}): Promise<CompanionCh
 }
 
 /** Prints a job, or throws a `PrintCompanionError` that says in words a person can act on why not. */
-export async function print(job: PrintJob | DocumentJob, options: CompanionOptions = {}): Promise<void> {
+export async function print(job: PrintJob | DocumentJob | RawJob, options: CompanionOptions = {}): Promise<void> {
   // A Windows printer can take a few seconds to start, a jammed one longer, and a long document
   // longer still: the companion answers once it is printed.
   const timeoutMs = 'document' in job ? 5 * 60_000 : 90_000;
   const response = await call(options, '/print', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job) }, timeoutMs);
-  if (response.ok) return;
-  const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
-  const message = typeof body?.message === 'string' ? body.message : `Print Companion refused the job (${response.status}).`;
-  throw new PrintCompanionError(response.status === 502 ? 'print-failed' : response.status === 403 ? 'unreachable' : 'rejected', message);
+  if (!response.ok) throw await failure(response, `Print Companion refused the job (${response.status}).`);
 }
 
 /* --------------------------------- documents --------------------------------- */
@@ -259,10 +312,44 @@ export async function printHtml(html: string, job: DocumentOptions, options: Com
   return print({ ...job, document: { type: 'html', html } }, options);
 }
 
-/** The printers on the computer, and which are set up for receipts and for pages. Needs the `printers` feature. */
+/** The printers on the computer, and which are set up for receipts, pages and labels. Needs the `printers` feature. */
 export async function getPrinters(options: CompanionOptions = {}): Promise<PrinterList> {
   const response = await call(options, '/printers', {}, 30_000);
   const body = (await response.json().catch(() => null)) as (PrinterList & { message?: string }) | null;
   if (!response.ok || !Array.isArray(body?.printers)) throw new PrintCompanionError(response.status === 404 ? 'not-companion' : 'print-failed', body?.message ?? 'Print Companion did not say which printers there are.');
-  return body;
+  return { ...body, labels: body.labels ?? null };
+}
+
+/* ------------------------------ printer commands ------------------------------ */
+
+/**
+ * Sends the printer's own commands, as they are: ESC/POS to the printer for receipts, ZPL, TSPL and
+ * the other label languages to the printer for labels, or anything to the printer the job names.
+ * A string goes one byte per character (each one of the first 256); for anything else, such as
+ * UTF-8 text in ZPL (`^CI28`), send bytes: `new TextEncoder().encode(zpl)`. Needs the `raw` feature.
+ *
+ *   await printRaw('zpl', '^XA^FO40,40^A0N,40,40^FDHello^FS^XZ', { title: 'Label 42' });
+ *   await printRaw('escpos', '\x1b@Hello\n\x1dVB\x03', { title: 'Receipt 42' });
+ */
+export async function printRaw(language: RawLanguage, commands: string | Blob | ArrayBuffer | Uint8Array, job: Omit<RawJob, 'raw'>, options: CompanionOptions = {}): Promise<void> {
+  const raw = typeof commands === 'string' ? { language, text: commands } : { language, data: await toBase64(commands) };
+  return print({ ...job, raw }, options);
+}
+
+/** Opens the cash drawer plugged into the receipt printer. Needs the `drawer` feature, and a drawer set up (`status.printer.drawer`). */
+export async function openDrawer(options: CompanionOptions = {}): Promise<void> {
+  const response = await call(options, '/drawer', { method: 'POST' }, 30_000);
+  if (!response.ok) throw await failure(response, `Print Companion did not open the cash drawer (${response.status}).`);
+}
+
+/**
+ * How a printer is: whether it can print now, and what is wrong (out of paper, cover open,
+ * offline), as far as it tells. The printer set up for receipts, pages or labels, or one by name.
+ * Needs the `printer-status` feature.
+ */
+export async function getPrinterStatus(which: 'receipts' | 'pages' | 'labels' | { printer: string } = 'receipts', options: CompanionOptions = {}): Promise<PrinterCondition> {
+  const query = typeof which === 'string' ? `for=${which}` : `printer=${encodeURIComponent(which.printer)}`;
+  const response = await call(options, `/printer-status?${query}`, {}, 30_000);
+  if (!response.ok) throw await failure(response, `Print Companion did not say how the printer is (${response.status}).`);
+  return (await response.json()) as PrinterCondition;
 }

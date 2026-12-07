@@ -6,12 +6,13 @@
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { documentJob, printJob, testPrintJob, type DocumentJob } from './protocol';
+import { LABEL_LANGUAGES, LANGUAGE_NAMES, RAW_LANGUAGES, documentJob, printJob, rawDestination, rawJob, testPrintJob, type DocumentJob, type LabelLanguage, type RawLanguage } from './protocol';
 import manifest from '../package.json' with { type: 'json' };
-import { ConfigError, defaultConfigPath, normalizeSite, pagePrinterOf, readConfig, writeConfig, type AgentConfig, type AgentConfigInput, type PagePrinterConfig, type PrinterConfig } from './config';
+import { ConfigError, defaultConfigPath, normalizeSite, pagePrinterOf, readConfig, writeConfig, type AgentConfig, type AgentConfigInput, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
 import { testPageHtml } from './documents';
 import { ensureRunning, install, InstallError, installPlaces, message, openInBrowser, samePath, settingsUrl, uninstall } from './install';
-import { PrintError, pagePrinterFor, printerFor, windowsPrinters } from './printers';
+import { PrintError, labelPrinterFor, pagePrinterFor, printerFor, windowsPrinters, type Printer } from './printers';
+import { testLabelJob } from './raw';
 import { createHandler, MAX_BODY_BYTES } from './server';
 import { fileState } from './state';
 
@@ -39,15 +40,30 @@ settings page once installed. Commands, for support and for installing on many c
       --columns <n>             Characters across a network receipt printer: 48 for 80 mm, 32 for 58 mm
       --no-cut                  The network receipt printer has no cutter
       --folder <path>           No printer: save each job as a text file
+      --escpos                  The receipt printer on this computer takes ESC/POS commands (--no-escpos: not)
+      --drawer <2|5>            A cash drawer is plugged into the receipt printer, wired to pin 2 (most) or 5
+      --no-drawer               No cash drawer
       --page-printer "<name>"   Print documents (PDFs, pictures, web pages) on another printer
       --page-default-printer    Print documents on this computer's default printer
       --page-folder <path>      Save documents in a folder, as PDFs and pictures
       --page-same               Print documents on the printer above (unless it is on the network)
+      --label-printer "<name>"  Print labels on a label printer on this computer
+      --label-network <host[:port]>
+                                Print labels on a label printer on the network (port 9100 unless given)
+      --label-folder <path>     Save labels in a folder, as files of commands
+      --label-language <name>   The label printer's language: ${LABEL_LANGUAGES.join(', ')} (zpl unless given)
+      --no-labels               No printer for labels
       --port <n>                Listen on another port than 17777
   ${self} printers        List the printers on this computer
-  ${self} test [pages]    Print a test page: for receipts, or for documents
-  ${self} print <file> [--printer "<name>"]
-                          Print a PDF, a PNG or JPEG picture, or a web page (.html) as a document
+  ${self} status [receipts|pages|labels]
+                          Say whether a printer can print now: paper, cover, offline
+  ${self} test [pages|labels]
+                          Print a test page: for receipts, for documents, or a test label
+  ${self} drawer          Open the cash drawer
+  ${self} print <file> [--printer "<name>"] [--raw <language>]
+                          Print a PDF, a PNG or JPEG picture, or a web page (.html) as a document;
+                          or a file of printer commands (.zpl, .epl, .tspl, .cpcl, or any file with
+                          --raw ${RAW_LANGUAGES.join('|')})
 
   --config <file>  Use another setup file than ${defaultConfigPath()}
 
@@ -84,8 +100,10 @@ function describe(config: AgentConfig): string {
   const sites = config.sites.length > 0 ? config.sites.join(', ') : 'no site yet';
   const receipts = printerFor(config.printer).name;
   const pages = pagePrinterFor(pagePrinterOf(config)).name;
-  const where = pages === receipts ? `on ${receipts}` : `receipts on ${receipts} and documents on ${pages}`;
-  return `Prints ${where} for ${sites}, at ${settingsUrl(config.port).replace('/settings', '')}`;
+  const labels = config.labels ? ` and labels on ${labelPrinterFor(config.labels).name} (${config.labels.language})` : '';
+  const where = pages === receipts ? `on ${receipts}` : `receipts on ${receipts}, documents on ${pages}`;
+  const drawer = config.printer.drawer ? `, with a cash drawer on pin ${config.printer.drawer.pin}` : '';
+  return `Prints ${where}${drawer}${labels} for ${sites}, at ${settingsUrl(config.port).replace('/settings', '')}`;
 }
 
 function run(configPath: string): void {
@@ -101,23 +119,53 @@ function run(configPath: string): void {
   log(`Print Companion ${VERSION} started. ${describe(config)}.`);
 }
 
+const isGiven = (values: Values, name: string) => values[name] !== undefined && values[name] !== false;
+
 /** The printer the command line asks for, or the one set up already. */
 function printerFromOptions(values: Values, current: PrinterConfig): PrinterConfig {
-  const chosen = ['printer', 'default-printer', 'network', 'folder'].filter((name) => values[name] !== undefined && values[name] !== false);
+  const chosen = ['printer', 'default-printer', 'network', 'folder'].filter((name) => isGiven(values, name));
   if (chosen.length > 1) fail('Choose one of --printer, --default-printer, --network and --folder.');
+  if (isGiven(values, 'drawer') && isGiven(values, 'no-drawer')) fail('Choose one of --drawer and --no-drawer.');
+  if (isGiven(values, 'escpos') && isGiven(values, 'no-escpos')) fail('Choose one of --escpos and --no-escpos.');
   const columns = values.columns === undefined ? undefined : Number(values.columns);
   if (columns !== undefined && !Number.isInteger(columns)) fail('--columns takes a number, such as 48 or 32.');
-  if (values.printer) return { kind: 'windows', name: String(values.printer) };
-  if (values['default-printer']) return { kind: 'windows' };
+  const pin = values.drawer === undefined ? undefined : Number(values.drawer);
+  if (pin !== undefined && pin !== 2 && pin !== 5) fail('--drawer takes the pin the drawer is wired to: 2 (most drawers) or 5.');
+  // The drawer stays with the printer unless the command line says otherwise.
+  const drawer = pin !== undefined ? { pin: pin as 2 | 5 } : values['no-drawer'] ? undefined : current.drawer;
+  const withDrawer = <T extends object>(printer: T) => (drawer ? { ...printer, drawer } : printer);
+  const escpos = values.escpos ? true : values['no-escpos'] ? false : current.kind === 'windows' ? current.escpos : undefined;
+  const windows = (name?: string): PrinterConfig => withDrawer({ kind: 'windows' as const, ...(name ? { name } : {}), ...(escpos ? { escpos } : {}) });
+  if (values.printer) return windows(String(values.printer));
+  if (values['default-printer']) return windows();
   if (values.network) {
     const [host = '', port] = String(values.network).split(':');
-    return { kind: 'network', host, port: port ? Number(port) : 9100, columns: columns ?? 48, cut: !values['no-cut'] };
+    return withDrawer({ kind: 'network' as const, host, port: port ? Number(port) : 9100, columns: columns ?? 48, cut: !values['no-cut'] });
   }
-  if (values.folder) return { kind: 'folder', path: String(values.folder), columns: columns ?? 48 };
-  // Only the cutter or the width changes on the printer already set up.
-  if (current.kind === 'network') return { ...current, columns: columns ?? current.columns, cut: values['no-cut'] ? false : current.cut };
-  if (current.kind === 'folder' && columns) return { ...current, columns };
-  return current;
+  if (values.folder) return withDrawer({ kind: 'folder' as const, path: String(values.folder), columns: columns ?? 48 });
+  // Only the cutter, the width, ESC/POS or the drawer changes on the printer already set up.
+  const { drawer: _, ...rest } = current;
+  if (rest.kind === 'network') return withDrawer({ ...rest, columns: columns ?? rest.columns, cut: values['no-cut'] ? false : rest.cut });
+  if (rest.kind === 'folder') return withDrawer({ ...rest, columns: columns ?? rest.columns });
+  return windows(rest.name);
+}
+
+/** Where labels print, as the command line asks, or as set up already. Undefined: none. */
+function labelsFromOptions(values: Values, current: LabelPrinterConfig | undefined): LabelPrinterConfig | undefined {
+  const chosen = ['label-printer', 'label-network', 'label-folder', 'no-labels'].filter((name) => isGiven(values, name));
+  if (chosen.length > 1) fail('Choose one of --label-printer, --label-network, --label-folder and --no-labels.');
+  const given = values['label-language'] === undefined ? undefined : String(values['label-language']).toLowerCase();
+  if (given !== undefined && !(LABEL_LANGUAGES as readonly string[]).includes(given)) fail(`--label-language takes one of ${LABEL_LANGUAGES.join(', ')}.`);
+  const language = (given ?? current?.language ?? 'zpl') as LabelLanguage;
+  if (values['label-printer']) return { kind: 'windows', name: String(values['label-printer']), language };
+  if (values['label-network']) {
+    const [host = '', port] = String(values['label-network']).split(':');
+    return { kind: 'network', host, port: port ? Number(port) : 9100, language };
+  }
+  if (values['label-folder']) return { kind: 'folder', path: String(values['label-folder']), language };
+  if (values['no-labels']) return undefined;
+  if (given && !current) fail('--label-language goes with a label printer: --label-printer, --label-network or --label-folder.');
+  return current ? { ...current, language } : undefined;
 }
 
 /** Where documents print, as the command line asks, or as set up already. Undefined: the printer for lines. */
@@ -141,10 +189,33 @@ function setupFromOptions(configPath: string, values: Values): AgentConfigInput 
     sites: given.length > 0 ? [...new Set([...current.sites, ...sites])] : current.sites,
     printer: printerFromOptions(values, current.printer),
     pages: pagesFromOptions(values, current.pages),
+    labels: labelsFromOptions(values, current.labels),
   };
 }
 
-const SETUP_FLAGS = ['site', 'printer', 'default-printer', 'network', 'columns', 'no-cut', 'folder', 'page-printer', 'page-default-printer', 'page-folder', 'page-same', 'port'];
+const SETUP_FLAGS = [
+  'site',
+  'printer',
+  'default-printer',
+  'network',
+  'columns',
+  'no-cut',
+  'folder',
+  'escpos',
+  'no-escpos',
+  'drawer',
+  'no-drawer',
+  'page-printer',
+  'page-default-printer',
+  'page-folder',
+  'page-same',
+  'label-printer',
+  'label-network',
+  'label-folder',
+  'label-language',
+  'no-labels',
+  'port',
+];
 const hasSetupFlags = (values: Values) => SETUP_FLAGS.some((flag) => values[flag] !== undefined);
 
 function setup(configPath: string, values: Values): void {
@@ -164,38 +235,97 @@ async function listPrinters(): Promise<void> {
   console.log('\n* the default printer. Choose one with: setup --printer "<name>"');
 }
 
+/** The printer for labels, or a message to set one up. */
+function labelPrinterOf(config: AgentConfig): Printer {
+  if (!config.labels) fail('No printer for labels is set up. Set one up with: setup --label-printer "<name>" (or --label-network <address>)');
+  return labelPrinterFor(config.labels);
+}
+
 async function testPage(configPath: string, what: string | undefined): Promise<void> {
   const config = readConfig(configPath);
+  const printedAt = new Date().toLocaleString();
   if (what === 'pages') {
     const printer = pagePrinterFor(pagePrinterOf(config));
     console.log(`Printing a test page for documents on ${printer.name}…`);
-    await printer.printDocument(documentJob.parse({ title: 'Test page', document: { type: 'html', html: testPageHtml(printer.name, new Date().toLocaleString()) } }), null);
+    await printer.printDocument(documentJob.parse({ title: 'Test page', document: { type: 'html', html: testPageHtml(printer.name, printedAt) } }), null);
+  } else if (what === 'labels') {
+    const printer = labelPrinterOf(config);
+    const job = testLabelJob(config.labels!.language, printedAt);
+    if (!job) fail(`There is no test label in ${LANGUAGE_NAMES[config.labels!.language]}. Print one with: print <file> --raw ${config.labels!.language}`);
+    console.log(`Printing a test label in ${config.labels!.language} on ${printer.name}…`);
+    await printer.printRaw(job);
   } else {
-    if (what !== undefined) fail(`"test" prints a test page for receipts, or with "pages", for documents: not "${what}".`);
+    if (what !== undefined) fail(`"test" prints a test page for receipts, or with "pages", for documents, or with "labels", a test label: not "${what}".`);
     const printer = printerFor(config.printer);
     console.log(`Printing a test page on ${printer.name}…`);
-    await printer.print(printJob.parse(testPrintJob(new Date().toLocaleString())));
+    await printer.print(printJob.parse(testPrintJob(printedAt)));
   }
   console.log('Sent. If nothing came out, check the printer, and the name in "printers".');
 }
 
-/** Prints a file as a document, on the printer for documents or the one named. */
-async function printFile(configPath: string, file: string | undefined, printerName: string | undefined): Promise<void> {
+const RAW_EXTENSIONS: Record<string, RawLanguage> = { '.zpl': 'zpl', '.epl': 'epl', '.tspl': 'tspl', '.cpcl': 'cpcl', '.dpl': 'dpl', '.sbpl': 'sbpl' };
+
+/** Prints a file of printer commands where an app's would print, or on the printer named. */
+async function printRawFile(config: AgentConfig, file: string, bytes: Buffer, language: RawLanguage, printerName: string | undefined): Promise<void> {
+  const parsed = rawJob.safeParse({ title: basename(file).slice(0, 100), raw: { language, data: bytes.toString('base64') }, printer: printerName });
+  if (!parsed.success) fail(`${file} cannot be printed: ${parsed.error.issues[0]?.message ?? 'it is empty'}.`);
+  const where = rawDestination(language);
+  let printer: Printer;
+  if (printerName) printer = printerFor({ kind: 'windows', name: printerName });
+  else if (where === 'labels') printer = labelPrinterOf(config);
+  else {
+    printer = printerFor(config.printer);
+    if (!printer.escpos) fail('The printer for receipts is not set up as one that takes ESC/POS commands: setup --escpos, or name a printer with --printer.');
+  }
+  console.log(`Sending ${basename(file)} (${LANGUAGE_NAMES[language]}) to ${printer.name}…`);
+  await printer.printRaw(parsed.data);
+  console.log('Sent.');
+}
+
+/** Prints a file as a document, on the printer for documents or the one named; or a file of printer commands. */
+async function printFile(configPath: string, file: string | undefined, printerName: string | undefined, rawLanguage: string | undefined): Promise<void> {
   if (!file) fail('Say which file to print: print <file>');
+  if (rawLanguage !== undefined && !(RAW_LANGUAGES as readonly string[]).includes(rawLanguage)) fail(`--raw takes one of ${RAW_LANGUAGES.join(', ')}.`);
+  const language = (rawLanguage as RawLanguage | undefined) ?? RAW_EXTENSIONS[extname(file).toLowerCase()];
   const type = ({ '.pdf': 'pdf', '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.html': 'html', '.htm': 'html' } as const)[extname(file).toLowerCase()];
-  if (!type) fail('Print Companion prints PDFs, PNG and JPEG pictures, and web pages (.html).');
+  if (!type && !language) fail('Print Companion prints PDFs, PNG and JPEG pictures, web pages (.html), and files of label printer commands (.zpl, .epl, .tspl, .cpcl). For other commands, say their language with --raw.');
   let bytes: Buffer;
   try {
     bytes = readFileSync(file);
   } catch {
     fail(`${file} could not be read.`);
   }
+  if (language) return printRawFile(readConfig(configPath), file, bytes, language, printerName);
+  if (!type) return;
   const document: DocumentJob['document'] = type === 'html' ? { type, html: bytes.toString('utf8') } : { type, data: bytes.toString('base64') };
   const parsed = documentJob.safeParse({ title: basename(file).slice(0, 100), document, printer: printerName });
   if (!parsed.success) fail(`${file} cannot be printed: ${parsed.error.issues[0]?.message ?? 'it is not what its name says'}.`);
   const printer = printerName ? printerFor({ kind: 'windows', name: printerName }) : pagePrinterFor(pagePrinterOf(readConfig(configPath)));
   console.log(`Printing ${basename(file)} on ${printer.name}…`);
   await printer.printDocument(parsed.data, null);
+  console.log('Sent.');
+}
+
+/** Says how a printer set up is, or the one named. */
+async function printerStatus(configPath: string, what: string | undefined, printerName: string | undefined): Promise<void> {
+  const config = readConfig(configPath);
+  let printer: Printer;
+  if (printerName) printer = printerFor({ kind: 'windows', name: printerName });
+  else if (what === 'pages') printer = pagePrinterFor(pagePrinterOf(config));
+  else if (what === 'labels') printer = labelPrinterOf(config);
+  else if (what === undefined || what === 'receipts') printer = printerFor(config.printer);
+  else fail(`"status" says how the printer for receipts, pages or labels is: not "${what}".`);
+  const condition = await printer.condition();
+  console.log(condition.message);
+  if (condition.jobs) console.log(`${condition.jobs} job${condition.jobs === 1 ? '' : 's'} waiting in Windows' queue.`);
+  if (condition.ready === false) process.exitCode = 2;
+}
+
+async function openDrawer(configPath: string): Promise<void> {
+  const printer = printerFor(readConfig(configPath).printer);
+  if (!printer.openDrawer) fail('No cash drawer is set up. Set one up with: setup --drawer 2 (or 5, for the drawers wired to pin 5)');
+  console.log(`Opening the cash drawer on ${printer.name}…`);
+  await printer.openDrawer();
   console.log('Sent.');
 }
 
@@ -228,10 +358,20 @@ async function main(): Promise<void> {
       columns: { type: 'string' },
       'no-cut': { type: 'boolean' },
       folder: { type: 'string' },
+      escpos: { type: 'boolean' },
+      'no-escpos': { type: 'boolean' },
+      drawer: { type: 'string' },
+      'no-drawer': { type: 'boolean' },
       'page-printer': { type: 'string' },
       'page-default-printer': { type: 'boolean' },
       'page-folder': { type: 'string' },
       'page-same': { type: 'boolean' },
+      'label-printer': { type: 'string' },
+      'label-network': { type: 'string' },
+      'label-folder': { type: 'string' },
+      'label-language': { type: 'string' },
+      'no-labels': { type: 'boolean' },
+      raw: { type: 'string' },
       port: { type: 'string' },
       quiet: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -266,8 +406,12 @@ async function main(): Promise<void> {
       return listPrinters();
     case 'test':
       return testPage(configPath, positionals[1]);
+    case 'status':
+      return printerStatus(configPath, positionals[1], values.printer);
+    case 'drawer':
+      return openDrawer(configPath);
     case 'print':
-      return printFile(configPath, positionals[1], values.printer);
+      return printFile(configPath, positionals[1], values.printer, values.raw);
     case 'help':
       return void console.log(HELP);
     default:

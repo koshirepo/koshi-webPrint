@@ -1,21 +1,27 @@
 /**
- * The printers the companion can print on. Each takes a job laid out as lines (a receipt) or a
- * finished document (a PDF, a picture, a web page: see `documents.ts`) and puts it on paper, or in
- * a file.
+ * The printers the companion can print on. Each takes a job laid out as lines (a receipt), a
+ * finished document (a PDF, a picture, a web page: see `documents.ts`) or the printer's own
+ * commands (see `raw.ts`), and puts it on paper, or in a file. Each also says whether it can print
+ * now (see `condition.ts`), and a receipt printer opens the cash drawer plugged into it.
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { PrintedDocumentJob, PrintedJob, PrinterKind } from './protocol';
-import { DEFAULT_COLUMNS, type PagePrinterConfig, type PrinterConfig } from './config';
+import type { LabelLanguage, PrintedDocumentJob, PrintedJob, PrintedRawJob, PrinterCondition, PrinterKind } from './protocol';
+import { DEFAULT_COLUMNS, takesEscpos, type DrawerConfig, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
+import { conditionOf, escposCondition, labelCondition, windowsCondition } from './condition';
 import { printDocumentOnWindows, saveDocumentToFolder } from './documents';
 import { escpos } from './escpos';
 import { layout, toText } from './layout';
 import { PrintError, runPowerShell, scriptFile } from './powershell';
+import { drawerJob, printRawOnWindows, rawBytes, saveRawToFolder } from './raw';
 import windowsScript from './windows-print.ps1' with { type: 'text' };
 
 export { PrintError, runPowerShell };
+
+/** Not done because the person at the computer has yet to set something up: a label printer, a cash drawer. */
+export class NotSetUp extends PrintError {}
 
 export interface Printer {
   kind: PrinterKind;
@@ -24,38 +30,93 @@ export interface Printer {
   print: (job: PrintedJob) => Promise<void>;
   /** `origin` is the site that sent it: a web page's pictures and styles may come from there. */
   printDocument: (job: PrintedDocumentJob, origin: string | null) => Promise<void>;
+  /** Sends a job's commands to the printer as they are. */
+  printRaw: (job: PrintedRawJob) => Promise<void>;
+  /** Whether it takes ESC/POS commands, as set up: a receipt printer. */
+  escpos: boolean;
+  /** The language of the labels it prints, for a label printer. */
+  language?: LabelLanguage;
+  /** Opens the cash drawer plugged into it; null when none is. */
+  openDrawer: (() => Promise<void>) | null;
+  /** Whether it can print now, as far as it tells. */
+  condition: () => Promise<PrinterCondition>;
 }
 
+/** Saves a note that the drawer would have opened: a folder has no drawer, but trying the companion out shows it. */
+function noteDrawer(folder: string, drawer: DrawerConfig): void {
+  mkdirSync(folder, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  writeFileSync(join(folder, `${stamp}-${Math.random().toString(36).slice(2, 6)}-Cash-drawer.txt`), `Cash drawer opened (pin ${drawer.pin}).\n`);
+}
+
+const folderCondition = (name: string): Promise<PrinterCondition> => Promise.resolve({ ...conditionOf({ kind: 'folder', name }, [], null), message: `Each job is saved in ${name}.` });
+
+/** Where jobs laid out as lines print, and ESC/POS commands: the printer for receipts. Also any printer a job names. */
 export function printerFor(config: PrinterConfig): Printer {
+  const drawer = config.drawer;
   switch (config.kind) {
-    case 'windows':
+    case 'windows': {
+      const name = config.name ?? 'Default printer';
       return {
         kind: 'windows',
-        name: config.name ?? 'Default printer',
+        name,
         print: (job) => printOnWindows(job, config.name),
         printDocument: (job, origin) => printDocumentOnWindows(job, config.name, origin),
+        printRaw: (job) => printRawOnWindows(job, config.name),
+        escpos: takesEscpos(config),
+        openDrawer: drawer ? () => printRawOnWindows(drawerJob(drawer), config.name) : null,
+        condition: () => windowsCondition(config.name, name),
       };
-    case 'network':
+    }
+    case 'network': {
+      const name = `${config.host}:${config.port}`;
       return {
         kind: 'network',
-        name: `${config.host}:${config.port}`,
+        name,
         print: (job) => sendRaw(config.host, config.port, receiptBytes(job, config.columns, config.cut)),
         printDocument: async () => {
           throw new PrintError('A receipt printer on the network prints receipts and slips only. Choose a printer for pages in Print Companion.');
         },
+        printRaw: (job) => sendRaw(config.host, config.port, rawBytes(job)),
+        escpos: true,
+        openDrawer: drawer ? () => sendRaw(config.host, config.port, drawerJob(drawer).raw.bytes) : null,
+        condition: () => escposCondition({ kind: 'network', name }, config.host, config.port),
       };
+    }
     case 'folder':
       return {
         kind: 'folder',
         name: config.path,
         print: async (job) => void saveToFolder(job, config.path, config.columns),
         printDocument: async (job, origin) => void (await saveDocumentToFolder(job, config.path, origin)),
+        printRaw: async (job) => void saveRawToFolder(job, config.path),
+        escpos: true,
+        openDrawer: drawer ? async () => noteDrawer(config.path, drawer) : null,
+        condition: () => folderCondition(config.path),
       };
   }
 }
 
 /** Where documents print. */
 export const pagePrinterFor = (config: PagePrinterConfig): Printer => printerFor(config.kind === 'folder' ? { ...config, columns: DEFAULT_COLUMNS } : config);
+
+/** Where label printers' commands print. A label printer takes nothing else. */
+export function labelPrinterFor(config: LabelPrinterConfig): Printer {
+  const onlyLabels = async () => {
+    throw new PrintError('The printer for labels prints labels from an app’s own commands only.');
+  };
+  const common = { print: onlyLabels, printDocument: onlyLabels, escpos: false, language: config.language, openDrawer: null };
+  switch (config.kind) {
+    case 'windows':
+      return { ...common, kind: 'windows', name: config.name, printRaw: (job) => printRawOnWindows(job, config.name), condition: () => windowsCondition(config.name, config.name) };
+    case 'network': {
+      const name = `${config.host}:${config.port}`;
+      return { ...common, kind: 'network', name, printRaw: (job) => sendRaw(config.host, config.port, rawBytes(job)), condition: () => labelCondition({ kind: 'network', name }, config.host, config.port, config.language) };
+    }
+    case 'folder':
+      return { ...common, kind: 'folder', name: config.path, printRaw: async (job) => void saveRawToFolder(job, config.path), condition: () => folderCondition(config.path) };
+  }
+}
 
 /* ------------------------------ receipt printers ------------------------------ */
 

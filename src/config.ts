@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
+import { LABEL_LANGUAGES } from './protocol';
 
 export const DEFAULT_PORT = 17777;
 /** Characters across an 80 mm roll in the printer's normal font. A 58 mm roll takes 32. */
@@ -53,21 +54,47 @@ const site = z.string().transform((value, context) => {
   return normal ?? value;
 });
 
+/** A cash drawer plugged into the receipt printer, which opens it. `pin`: the connector it is wired to, 2 on most. */
+export const drawerConfig = z.object({ pin: z.union([z.literal(2), z.literal(5)]).default(2) });
+export type DrawerConfig = z.output<typeof drawerConfig>;
+
+const host = z.string().trim().min(1);
+const rawPort = z.number().int().min(1).max(65535).default(9100);
+
 export const printerConfig = z.discriminatedUnion('kind', [
-  /** A printer Windows knows, drawn through its driver: page printers and receipt printers with a driver. No name: the default printer. */
-  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1).optional() }),
+  /**
+   * A printer Windows knows, drawn through its driver: page printers and receipt printers with a
+   * driver. No name: the default printer. `escpos`: it is a receipt printer that takes ESC/POS
+   * commands, which apps may then send it (one with a cash drawer takes them anyway).
+   */
+  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1).optional(), escpos: z.boolean().optional(), drawer: drawerConfig.optional() }),
   /** A receipt printer on the network that takes ESC/POS on a raw port. */
   z.object({
     kind: z.literal('network'),
-    host: z.string().trim().min(1),
-    port: z.number().int().min(1).max(65535).default(9100),
+    host,
+    port: rawPort,
     columns: z.number().int().min(24).max(80).default(DEFAULT_COLUMNS),
     cut: z.boolean().default(true),
+    drawer: drawerConfig.optional(),
   }),
   /** No printer: each job saved as a text file, to try the agent out or keep copies. */
-  z.object({ kind: z.literal('folder'), path: z.string().trim().min(1), columns: z.number().int().min(24).max(120).default(DEFAULT_COLUMNS) }),
+  z.object({ kind: z.literal('folder'), path: z.string().trim().min(1), columns: z.number().int().min(24).max(120).default(DEFAULT_COLUMNS), drawer: drawerConfig.optional() }),
 ]);
 export type PrinterConfig = z.output<typeof printerConfig>;
+
+/** Whether the printer for receipts takes ESC/POS commands. A folder keeps them as files. */
+export const takesEscpos = (config: PrinterConfig): boolean => config.kind !== 'windows' || Boolean(config.escpos || config.drawer);
+
+/**
+ * A label printer, which prints the commands apps send it in its language (Zebra's ZPL, TSC's
+ * TSPL): one Windows knows, by its name; one on the network, on its raw port; or a folder.
+ */
+export const labelPrinterConfig = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1), language: z.enum(LABEL_LANGUAGES).default('zpl') }),
+  z.object({ kind: z.literal('network'), host, port: rawPort, language: z.enum(LABEL_LANGUAGES).default('zpl') }),
+  z.object({ kind: z.literal('folder'), path: z.string().trim().min(1), language: z.enum(LABEL_LANGUAGES).default('zpl') }),
+]);
+export type LabelPrinterConfig = z.output<typeof labelPrinterConfig>;
 
 /** Where documents (PDFs, pictures, web pages) print: a printer Windows knows, or a folder. */
 export const pagePrinterConfig = z.discriminatedUnion('kind', [
@@ -83,6 +110,8 @@ export const agentConfig = z.object({
   printer: printerConfig.default({ kind: 'windows' }),
   /** Where documents print. Left out: the same printer, unless that is a receipt printer on the network. */
   pages: pagePrinterConfig.optional(),
+  /** Where label printers' commands print. Left out: none is set up. */
+  labels: labelPrinterConfig.optional(),
 });
 export type AgentConfig = z.output<typeof agentConfig>;
 export type AgentConfigInput = z.input<typeof agentConfig>;

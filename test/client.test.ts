@@ -2,9 +2,22 @@ import { describe, expect, test } from 'bun:test';
 import * as client from '../client/print-companion';
 import { agentConfig } from '../src/config';
 import { PrintError, type Printer } from '../src/printers';
-import { DEFAULT_PORT, FEATURES, PROTOCOL, type AgentStatus, type DocumentJob as ServerDocumentJob, type PrinterList, type PrintJob as ServerPrintJob, type PrintedDocumentJob, type PrintedJob } from '../src/protocol';
+import {
+  DEFAULT_PORT,
+  FEATURES,
+  PRINTER_PROBLEMS,
+  PROTOCOL,
+  RAW_LANGUAGES,
+  type AgentStatus,
+  type DocumentJob as ServerDocumentJob,
+  type PrinterCondition,
+  type PrinterList,
+  type PrintJob as ServerPrintJob,
+  type RawJob as ServerRawJob,
+} from '../src/protocol';
 import { createHandler } from '../src/server';
 import { agentState } from '../src/state';
+import { fakePrinter, sentLists } from './fakes';
 
 const SITE = 'https://app.example.com';
 
@@ -15,17 +28,25 @@ const sameStatus = (status: AgentStatus): client.CompanionStatus => status;
 const sameDocument = (job: client.DocumentJob): ServerDocumentJob => job;
 const sameDocumentBack = (job: ServerDocumentJob): client.DocumentJob => job;
 const samePrinters = (list: PrinterList): client.PrinterList => list;
-void [sameJob, sameJobBack, sameStatus, sameDocument, sameDocumentBack, samePrinters];
+const sameRaw = (job: client.RawJob): ServerRawJob => job;
+const sameCondition = (condition: PrinterCondition): client.PrinterCondition => condition;
+const sameConditionBack = (condition: client.PrinterCondition): PrinterCondition => condition;
+void [sameJob, sameJobBack, sameStatus, sameDocument, sameDocumentBack, samePrinters, sameRaw, sameCondition, sameConditionBack];
 
 /** A browser on `site`, talking to a companion that lets `allowed` print; `running: false` is none at all. */
-function browser({ site = SITE, allowed = [SITE], running = true, print }: { site?: string; allowed?: string[]; running?: boolean; print?: Printer['print'] } = {}) {
-  const printed: PrintedJob[] = [];
-  const documents: PrintedDocumentJob[] = [];
-  const printer = (name: string): Printer => ({ kind: 'windows', name, print: async (job) => (await print?.(job), void printed.push(job)), printDocument: async (job) => void documents.push(job) });
+function browser({ site = SITE, allowed = [SITE], running = true, print, set = false }: { site?: string; allowed?: string[]; running?: boolean; print?: Printer['print']; set?: boolean } = {}) {
+  const sent = sentLists();
+  const named = (name: string) => fakePrinter(name, sent, { print });
+  // `set`: a receipt printer that takes ESC/POS with a cash drawer, and a label printer.
+  const config = agentConfig.parse({ sites: allowed, ...(set ? { labels: { kind: 'windows', name: 'Label printer', language: 'zpl' } } : {}) });
   const handle = createHandler({
-    state: agentState(agentConfig.parse({ sites: allowed }), undefined, () => printer('Counter printer'), () => printer('Office printer')),
+    state: agentState(config, undefined, {
+      printer: () => fakePrinter('Counter printer', sent, { print, escpos: set, drawer: set }),
+      pages: () => fakePrinter('Office printer', sent),
+      labels: () => fakePrinter('Label printer', sent, { language: 'zpl', condition: { ready: false, problems: ['ribbon-out'], jobs: null, message: 'Label printer is out of ribbon.' } }),
+    }),
     version: '9.9.9',
-    namedPrinter: printer,
+    namedPrinter: named,
     listPrinters: async () => [{ name: 'Counter printer', isDefault: true }, { name: 'Office printer', isDefault: false }],
   });
   const fetch = (async (input: RequestInfo | URL, init: RequestInit = {}) => {
@@ -40,7 +61,7 @@ function browser({ site = SITE, allowed = [SITE], running = true, print }: { sit
     if (response.headers.get('access-control-allow-origin') !== site) throw new TypeError('Failed to fetch');
     return response;
   }) as typeof globalThis.fetch;
-  return { fetch, printed, documents };
+  return { fetch, ...sent };
 }
 
 const job: client.PrintJob = { title: 'Receipt 42', lines: [{ kind: 'text', text: 'Hello', bold: true }, { kind: 'rule' }, { kind: 'pair', left: 'Total', right: '10.00' }] };
@@ -51,13 +72,24 @@ describe('the client', () => {
     expect(client.PROTOCOL).toBe(PROTOCOL);
     const features: client.Feature[] = [...FEATURES];
     expect(features).toEqual([...FEATURES]);
+    const languages: client.RawLanguage[] = [...RAW_LANGUAGES];
+    const problems: client.PrinterProblem[] = [...PRINTER_PROBLEMS];
+    expect([languages, problems]).toEqual([[...RAW_LANGUAGES], [...PRINTER_PROBLEMS]]);
   });
 
   test('finds a companion ready for this site, and prints on it', async () => {
     const { fetch, printed } = browser();
     expect(await client.check({ fetch })).toEqual({
       state: 'ready',
-      status: { agent: 'print-companion', version: '9.9.9', protocol: PROTOCOL, features: [...FEATURES], printer: { kind: 'windows', name: 'Counter printer' }, pages: { kind: 'windows', name: 'Office printer' } },
+      status: {
+        agent: 'print-companion',
+        version: '9.9.9',
+        protocol: PROTOCOL,
+        features: [...FEATURES],
+        printer: { kind: 'windows', name: 'Counter printer', escpos: false, drawer: false },
+        pages: { kind: 'windows', name: 'Office printer' },
+        labels: null,
+      },
     });
     await client.print(job, { fetch });
     expect(printed).toHaveLength(1);
@@ -89,12 +121,12 @@ describe('the client', () => {
     await client.printImage(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]), { title: 'Logo', printer: 'Counter printer' }, { fetch });
     await client.printHtml('<h1>Report</h1>', { title: 'Report', page: { margins: 15 }, copies: 2 }, { fetch });
     expect(printed).toHaveLength(0);
-    expect(documents.map((job) => [job.title, job.document.type, job.copies])).toEqual([
+    expect(documents.map(({ job }) => [job.title, job.document.type, job.copies])).toEqual([
       ['Certificate', 'pdf', 1],
       ['Logo', 'image', 1],
       ['Report', 'html', 2],
     ]);
-    expect(Buffer.from((documents[0]!.document as { data: Uint8Array }).data).toString()).toBe('%PDF-1.7 certificate');
+    expect(Buffer.from((documents[0]!.job.document as { data: Uint8Array }).data).toString()).toBe('%PDF-1.7 certificate');
   });
 
   test('lists the printers, for an app that lets people choose', async () => {
@@ -103,8 +135,9 @@ describe('the client', () => {
         { name: 'Counter printer', default: true },
         { name: 'Office printer', default: false },
       ],
-      printer: { kind: 'windows', name: 'Counter printer' },
+      printer: { kind: 'windows', name: 'Counter printer', escpos: false, drawer: false },
       pages: { kind: 'windows', name: 'Office printer' },
+      labels: null,
     });
   });
 
@@ -113,8 +146,44 @@ describe('the client', () => {
     const status = await client.getStatus({ fetch: old });
     expect(status.features).toEqual(['lines']);
     expect(status.pages).toEqual({ kind: 'windows', name: 'POS-80' });
+    expect(status.printer).toEqual({ kind: 'windows', name: 'POS-80', escpos: false, drawer: false });
+    expect(status.labels).toBeNull();
     expect(client.supports(status, 'lines')).toBe(true);
     expect(client.supports(status, 'pdf')).toBe(false);
+    expect(client.supports(status, 'raw')).toBe(false);
+  });
+
+  test('sends a printer its own commands: text one byte a character, or bytes', async () => {
+    const { fetch, raw } = browser({ set: true });
+    await client.printRaw('zpl', '^XA^FO40,40^FDShelf A-12^FS^XZ', { title: 'Label A-12', copies: 2 }, { fetch });
+    await client.printRaw('escpos', new Uint8Array([0x1b, 0x40, 0x1d, 0x56, 0x42, 0x03]), { title: 'Cut' }, { fetch });
+    await client.printRaw('escp', '\x1b@Invoice\x0c', { title: 'Invoice', printer: 'Dot matrix' }, { fetch });
+    expect(raw.map((job) => [job.title, job.on, job.copies, Buffer.from(job.raw.bytes).toString('latin1')])).toEqual([
+      ['Label A-12', 'Label printer', 2, '^XA^FO40,40^FDShelf A-12^FS^XZ'],
+      ['Cut', 'Counter printer', 1, '\x1b@\x1dVB\x03'],
+      ['Invoice', 'Dot matrix', 1, '\x1b@Invoice\x0c'],
+    ]);
+  });
+
+  test('opens the cash drawer, and reads how a printer is', async () => {
+    const { fetch, drawers } = browser({ set: true });
+    expect((await client.getStatus({ fetch })).printer).toEqual({ kind: 'windows', name: 'Counter printer', escpos: true, drawer: true });
+    await client.openDrawer({ fetch });
+    expect(drawers).toEqual(['Counter printer']);
+    expect(await client.getPrinterStatus('receipts', { fetch })).toMatchObject({ ready: true, problems: [], message: 'Counter printer is ready.' });
+    expect(await client.getPrinterStatus('labels', { fetch })).toEqual({ printer: { kind: 'windows', name: 'Label printer' }, ready: false, problems: ['ribbon-out'], jobs: null, message: 'Label printer is out of ribbon.' });
+    expect((await client.getPrinterStatus({ printer: 'Office printer' }, { fetch })).printer.name).toBe('Office printer');
+  });
+
+  test('says when what a job needs is not set up on that computer', async () => {
+    const options = browser();
+    for (const attempt of [client.printRaw('tspl', 'CLS\r\nPRINT 1\r\n', { title: 'Label' }, options), client.openDrawer(options), client.getPrinterStatus('labels', options)]) {
+      const error = await attempt.catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(client.PrintCompanionError);
+      expect((error as client.PrintCompanionError).code).toBe('not-set-up');
+    }
+    const wide = await client.printRaw('zpl', '^XA^FD₹^FS^XZ', { title: 'Label' }, browser({ set: true })).catch((caught: unknown) => caught);
+    expect((wide as client.PrintCompanionError).code).toBe('rejected');
   });
 
   test('turns files into base64 the companion reads', async () => {

@@ -2,10 +2,11 @@
  * What Print Companion accepts and answers: the contract with every web app that prints through it.
  * PROTOCOL.md says the same for people; `client/print-companion.ts` is a ready client for apps.
  *
- * A web app sends a document already laid out: as lines (a receipt, a slip), or as a finished PDF,
- * picture or web page (a certificate, a report). The companion only puts it on paper (a page
- * printer, a receipt roll, a file), so how a document looks is the app's to decide, and changes to
- * it never need a new companion on every computer.
+ * A web app sends a document already laid out: as lines (a receipt, a slip), as a finished PDF,
+ * picture or web page (a certificate, a report), or in the printer's own commands (ESC/POS for a
+ * receipt printer, ZPL or TSPL for a label printer). The companion only puts it on paper (a page
+ * printer, a receipt roll, a label printer, a file), so how a document looks is the app's to
+ * decide, and changes to it never need a new companion on every computer.
  *
  * `PROTOCOL` is raised only when something an older app relies on changes. What is added, such as
  * a new kind of document, is announced in the status's `features` instead.
@@ -114,14 +115,19 @@ const JPEG = [0xff, 0xd8, 0xff];
 const PDF = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
 const startsWith = (bytes: Uint8Array, magic: number[]) => magic.every((byte, at) => bytes[at] === byte);
 
-/** A file as base64, plain or as a `data:` address (what `FileReader.readAsDataURL` gives). */
+/** Bytes sent as base64, plain or as a `data:` address (what `FileReader.readAsDataURL` gives); null if it is not base64. */
+function fromBase64(text: string): Uint8Array | null {
+  const base64 = text.replace(/^data:[^,]*;base64,/, '').replace(/\s+/g, '');
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(base64) ? new Uint8Array(Buffer.from(base64, 'base64')) : null;
+}
+
+/** A file as base64. */
 const fileData = (what: string, check: (bytes: Uint8Array) => boolean) =>
   z
     .string()
     .max(MAX_DOCUMENT_CHARS)
     .transform((text, context) => {
-      const base64 = text.replace(/^data:[^,]*;base64,/, '').replace(/\s+/g, '');
-      const bytes = /^[A-Za-z0-9+/]+={0,2}$/.test(base64) ? new Uint8Array(Buffer.from(base64, 'base64')) : null;
+      const bytes = fromBase64(text);
       if (!bytes || !check(bytes)) {
         context.addIssue({ code: 'custom', message: `not ${what} in base64` });
         return z.NEVER;
@@ -151,6 +157,83 @@ export const documentJob = z.object({
 export type DocumentJob = z.input<typeof documentJob>;
 export type PrintedDocumentJob = z.output<typeof documentJob>;
 
+/* ------------------------------- printer commands ------------------------------- */
+
+/** The printer languages a job of commands may be in. */
+export const RAW_LANGUAGES = ['escpos', 'zpl', 'epl', 'tspl', 'cpcl', 'dpl', 'sbpl', 'escp', 'pcl'] as const;
+export type RawLanguage = (typeof RAW_LANGUAGES)[number];
+/** The languages of label printers: what the printer for labels takes. */
+export const LABEL_LANGUAGES = ['zpl', 'epl', 'tspl', 'cpcl', 'dpl', 'sbpl'] as const satisfies readonly RawLanguage[];
+export type LabelLanguage = (typeof LABEL_LANGUAGES)[number];
+
+export const LANGUAGE_NAMES: Record<RawLanguage, string> = {
+  escpos: 'ESC/POS (receipt printers)',
+  zpl: 'ZPL (Zebra)',
+  epl: 'EPL (older Zebra and Eltron)',
+  tspl: 'TSPL (TSC, and most low-cost label printers)',
+  cpcl: 'CPCL (Zebra mobile printers)',
+  dpl: 'DPL (Honeywell Datamax)',
+  sbpl: 'SBPL (SATO)',
+  escp: 'ESC/P (dot-matrix printers)',
+  pcl: 'PCL (laser printers)',
+};
+
+/**
+ * Where commands in a language print when the job names no printer: ESC/POS on the printer for
+ * receipts, a label language on the printer for labels. Anything else only on a printer it names.
+ */
+export function rawDestination(language: RawLanguage): 'receipts' | 'labels' | null {
+  if (language === 'escpos') return 'receipts';
+  return (LABEL_LANGUAGES as readonly RawLanguage[]).includes(language) ? 'labels' : null;
+}
+
+/**
+ * The commands, sent to the printer byte for byte: as base64 (`data`), or as `text` with one byte
+ * for each character, so each character must be one of the first 256 (`\x1b` is ESC).
+ */
+const rawCommands = z
+  .object({
+    language: z.enum(RAW_LANGUAGES),
+    data: z.string().max(MAX_DOCUMENT_CHARS).optional(),
+    text: z.string().max(MAX_HTML_CHARS).optional(),
+  })
+  .transform((raw, context) => {
+    if ((raw.data === undefined) === (raw.text === undefined)) {
+      context.addIssue({ code: 'custom', message: 'give the commands as data (base64) or as text, one of the two' });
+      return z.NEVER;
+    }
+    let bytes: Uint8Array | null;
+    if (raw.text !== undefined) {
+      const wide = [...raw.text].find((char) => char.codePointAt(0)! > 0xff);
+      if (wide) {
+        context.addIssue({ code: 'custom', path: ['text'], message: `"${wide}" is not one byte: send the commands encoded, as data in base64` });
+        return z.NEVER;
+      }
+      bytes = new Uint8Array(Buffer.from(raw.text, 'latin1'));
+    } else bytes = fromBase64(raw.data!);
+    if (!bytes || bytes.length === 0) {
+      context.addIssue({ code: 'custom', path: [raw.text === undefined ? 'data' : 'text'], message: raw.text === undefined ? 'not base64' : 'no commands' });
+      return z.NEVER;
+    }
+    return { language: raw.language, bytes };
+  });
+
+/** The printer's own commands, sent as they are: receipts an app lays out itself, labels, a dot-matrix form. */
+export const rawJob = z
+  .object({
+    title: jobTitle,
+    raw: rawCommands,
+    copies,
+    printer: printerName,
+  })
+  .superRefine((job, context) => {
+    if (!job.printer && rawDestination(job.raw.language) === null) {
+      context.addIssue({ code: 'custom', path: ['printer'], message: `${LANGUAGE_NAMES[job.raw.language]} commands print only on a printer the job names` });
+    }
+  });
+export type RawJob = z.input<typeof rawJob>;
+export type PrintedRawJob = z.output<typeof rawJob>;
+
 /* ----------------------------------- printers ----------------------------------- */
 
 export const PRINTER_KINDS = ['windows', 'network', 'folder'] as const;
@@ -162,8 +245,8 @@ export const PRINTER_KIND_LABELS: Record<PrinterKind, string> = {
   folder: 'Saved to a folder (no printer)',
 };
 
-/** What this companion prints, beyond the lines every version does. An app checks before it sends. */
-export const FEATURES = ['lines', 'pdf', 'image', 'html', 'printers', 'page-options'] as const;
+/** What this companion does, beyond printing the lines every version prints. An app checks before it sends. */
+export const FEATURES = ['lines', 'pdf', 'image', 'html', 'printers', 'page-options', 'raw', 'drawer', 'printer-status'] as const;
 export type Feature = (typeof FEATURES)[number];
 
 /** What `GET /status` answers. */
@@ -172,10 +255,15 @@ export interface AgentStatus {
   version: string;
   protocol: number;
   features: Feature[];
-  /** Where jobs laid out as lines print. */
-  printer: { kind: PrinterKind; name: string };
+  /**
+   * Where jobs laid out as lines print, and ESC/POS commands. `escpos`: it takes ESC/POS commands
+   * (a receipt printer); `drawer`: a cash drawer is plugged into it.
+   */
+  printer: { kind: PrinterKind; name: string; escpos: boolean; drawer: boolean };
   /** Where documents print. */
   pages: { kind: PrinterKind; name: string };
+  /** Where label printers' commands print; null when none is set up. */
+  labels: { kind: PrinterKind; name: string; language: LabelLanguage } | null;
 }
 
 /** What `GET /printers` answers. */
@@ -183,6 +271,27 @@ export interface PrinterList {
   printers: { name: string; default: boolean }[];
   printer: AgentStatus['printer'];
   pages: AgentStatus['pages'];
+  labels: AgentStatus['labels'];
+}
+
+/* ------------------------------- printer status ------------------------------- */
+
+/** What can be wrong with a printer, as far as it tells. */
+export const PRINTER_PROBLEMS = ['not-found', 'offline', 'paused', 'paper-out', 'paper-jam', 'cover-open', 'ribbon-out', 'ink-out', 'output-full', 'error', 'paper-low', 'ink-low'] as const;
+export type PrinterProblem = (typeof PRINTER_PROBLEMS)[number];
+/** Problems that do not stop it printing yet. */
+export const PRINTER_WARNINGS: readonly PrinterProblem[] = ['paper-low', 'ink-low'];
+
+/** What `GET /printer-status` answers. */
+export interface PrinterCondition {
+  printer: { kind: PrinterKind; name: string };
+  /** Whether it can print now, as far as it tells; null when it does not say. */
+  ready: boolean | null;
+  problems: PrinterProblem[];
+  /** Jobs waiting in Windows' queue for it; null for a printer without one (on the network, a folder). */
+  jobs: number | null;
+  /** In words, for the person at the computer. */
+  message: string;
 }
 
 /** A page to check the printer with. */

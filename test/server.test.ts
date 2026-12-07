@@ -1,32 +1,33 @@
 import { describe, expect, test } from 'bun:test';
-import type { PrintedDocumentJob, PrintedJob } from '../src/protocol';
-import { agentConfig } from '../src/config';
+import { agentConfig, type AgentConfigInput } from '../src/config';
 import { PrintError, type Printer } from '../src/printers';
 import { createHandler, oneAtATime } from '../src/server';
 import { agentState } from '../src/state';
+import { fakePrinter, sentLists, type FakeOptions } from './fakes';
 
 const SITE = 'https://greenwood.example.com';
-const config = agentConfig.parse({ sites: [SITE] });
 
-/** A companion whose printers keep what they are sent: the counter's, the office's, and any a job names. */
-function agent(print: Printer['print'] = async () => {}, printDocument: Printer['printDocument'] = async () => {}) {
-  const printed: (PrintedJob & { on: string })[] = [];
-  const documents: { job: PrintedDocumentJob; origin: string | null; on: string }[] = [];
-  const printer = (name: string): Printer => ({
-    kind: 'windows',
-    name,
-    print: async (job) => {
-      await print(job);
-      printed.push({ ...job, on: name });
-    },
-    printDocument: async (job, origin) => {
-      await printDocument(job, origin);
-      documents.push({ job, origin, on: name });
-    },
+interface AgentSetup {
+  print?: Printer['print'];
+  printDocument?: Printer['printDocument'];
+  /** How the counter's printer is set up: ESC/POS, a drawer, on the network. */
+  counter?: FakeOptions;
+  /** A label printer, set up when given. */
+  labels?: FakeOptions;
+}
+
+/** A companion whose printers keep what they are sent: the counter's, the office's, the labels', and any a job names. */
+function agent({ print, printDocument, counter = {}, labels }: AgentSetup = {}) {
+  const sent = sentLists();
+  const named = (name: string) => fakePrinter(name, sent, { print, printDocument });
+  const config: AgentConfigInput = { sites: [SITE], ...(labels ? { labels: { kind: 'windows', name: 'Label printer', language: labels.language ?? 'zpl' } } : {}) };
+  const state = agentState(agentConfig.parse(config), undefined, {
+    printer: () => fakePrinter('Counter printer', sent, { print, ...counter }),
+    pages: () => fakePrinter('Office printer', sent, { printDocument }),
+    labels: () => fakePrinter('Label printer', sent, labels),
   });
-  const state = agentState(config, undefined, () => printer('Counter printer'), () => printer('Office printer'));
-  const handle = createHandler({ state, version: '9.9.9', namedPrinter: printer, listPrinters: async () => [{ name: 'Counter printer', isDefault: true }, { name: 'Office printer', isDefault: false }] });
-  return { handle, printed, documents, state };
+  const handle = createHandler({ state, version: '9.9.9', namedPrinter: named, listPrinters: async () => [{ name: 'Counter printer', isDefault: true }, { name: 'Office printer', isDefault: false }] });
+  return { handle, state, ...sent };
 }
 
 const request = (path: string, init: RequestInit & { origin?: string | null; host?: string } = {}) => {
@@ -50,9 +51,18 @@ describe('who may use the agent', () => {
       agent: 'print-companion',
       version: '9.9.9',
       protocol: 1,
-      features: ['lines', 'pdf', 'image', 'html', 'printers', 'page-options'],
-      printer: { kind: 'windows', name: 'Counter printer' },
+      features: ['lines', 'pdf', 'image', 'html', 'printers', 'page-options', 'raw', 'drawer', 'printer-status'],
+      printer: { kind: 'windows', name: 'Counter printer', escpos: false, drawer: false },
       pages: { kind: 'windows', name: 'Office printer' },
+      labels: null,
+    });
+  });
+
+  test('the status says what is set up: ESC/POS, a cash drawer, a label printer', async () => {
+    const response = await agent({ counter: { kind: 'network', escpos: true, drawer: true }, labels: { language: 'tspl' } }).handle(request('/status'));
+    expect(await response.json()).toMatchObject({
+      printer: { kind: 'network', name: 'Counter printer', escpos: true, drawer: true },
+      labels: { kind: 'windows', name: 'Label printer', language: 'tspl' },
     });
   });
 
@@ -163,8 +173,10 @@ describe('documents', () => {
   });
 
   test('a printer problem with a document comes back in words', async () => {
-    const { handle } = agent(undefined, async () => {
-      throw new PrintError('Office printer has no A3 paper.');
+    const { handle } = agent({
+      printDocument: async () => {
+        throw new PrintError('Office printer has no A3 paper.');
+      },
     });
     const response = await handle(post({ title: 'Poster', document: { type: 'pdf', data: PDF }, page: { size: 'A3' } }));
     expect(response.status).toBe(502);
@@ -180,10 +192,142 @@ describe('documents', () => {
         { name: 'Counter printer', default: true },
         { name: 'Office printer', default: false },
       ],
-      printer: { kind: 'windows', name: 'Counter printer' },
+      printer: { kind: 'windows', name: 'Counter printer', escpos: false, drawer: false },
       pages: { kind: 'windows', name: 'Office printer' },
+      labels: null,
     });
     expect((await handle(request('/printers', { origin: 'https://evil.example.net' }))).status).toBe(403);
+  });
+});
+
+const ZPL = '^XA^FO40,40^A0N,40,40^FDShelf A-12^FS^XZ';
+
+describe("a printer's own commands", () => {
+  test('a label in ZPL goes to the printer for labels, byte for byte', async () => {
+    const { handle, raw, printed } = agent({ labels: {} });
+    const response = await handle(post({ title: 'Label A-12', raw: { language: 'zpl', text: ZPL }, copies: 3 }));
+    expect(response.status).toBe(200);
+    expect(printed).toHaveLength(0);
+    expect(raw).toHaveLength(1);
+    expect(raw[0]!.on).toBe('Label printer');
+    expect(raw[0]!.copies).toBe(3);
+    expect(Buffer.from(raw[0]!.raw.bytes).toString('latin1')).toBe(ZPL);
+  });
+
+  test('ESC/POS goes to the receipt printer, as base64 or as text of single bytes', async () => {
+    const { handle, raw } = agent({ counter: { escpos: true } });
+    const bytes = [0x1b, 0x40, 0x48, 0x69, 0x0a, 0x1d, 0x56, 0x42, 0x03, 0xfa];
+    expect((await handle(post({ title: 'Receipt', raw: { language: 'escpos', data: Buffer.from(bytes).toString('base64') } }))).status).toBe(200);
+    expect((await handle(post({ title: 'Receipt', raw: { language: 'escpos', text: String.fromCharCode(...bytes) } }))).status).toBe(200);
+    expect(raw.map((job) => [job.on, Array.from(job.raw.bytes)])).toEqual([
+      ['Counter printer', bytes],
+      ['Counter printer', bytes],
+    ]);
+  });
+
+  test('is refused when what it needs is not set up, saying what to set up', async () => {
+    const { handle, raw } = agent();
+    const label = await handle(post({ title: 'Label', raw: { language: 'tspl', text: 'CLS\r\nPRINT 1\r\n' } }));
+    expect(label.status).toBe(409);
+    expect(await label.json()).toEqual({ error: 'not_set_up', message: expect.stringContaining('No printer for labels') });
+    // A printer on this computer may be a page printer: ESC/POS waits until it is said to be a receipt printer.
+    const receipt = await handle(post({ title: 'Receipt', raw: { language: 'escpos', text: '\x1b@Hi\n' } }));
+    expect(receipt.status).toBe(409);
+    expect(((await receipt.json()) as { message: string }).message).toContain('ESC/POS');
+    expect(raw).toHaveLength(0);
+  });
+
+  test('may go to a printer the job names, and must for a language with no printer set up for it', async () => {
+    const { handle, raw } = agent();
+    expect((await handle(post({ title: 'Invoice', raw: { language: 'escp', text: '\x1b@Invoice\x0c' }, printer: 'Dot matrix' }))).status).toBe(200);
+    expect(raw[0]!.on).toBe('Dot matrix');
+    const unnamed = await handle(post({ title: 'Invoice', raw: { language: 'escp', text: '\x1b@Invoice\x0c' } }));
+    expect(unnamed.status).toBe(422);
+    expect(((await unnamed.json()) as { message: string }).message).toContain('printer: ESC/P (dot-matrix printers) commands print only on a printer the job names');
+  });
+
+  test('commands that are not what they should be are refused before anything prints', async () => {
+    const { handle, raw } = agent({ labels: {} });
+    for (const commands of [
+      { language: 'zpl' },
+      { language: 'zpl', text: ZPL, data: 'XlhB' },
+      { language: 'zpl', text: '' },
+      { language: 'zpl', text: '^XA^FDप्रिंट^FS^XZ' },
+      { language: 'zpl', data: 'not base64!' },
+      { language: 'postscript', text: '%!PS' },
+    ]) {
+      expect((await handle(post({ title: 'Label', raw: commands }))).status).toBe(422);
+    }
+    expect(raw).toHaveLength(0);
+  });
+
+  test('a problem on the label printer comes back in words', async () => {
+    const { handle } = agent({
+      labels: {
+        printRaw: async () => {
+          throw new PrintError('The printer at 192.168.1.60:9100 could not be reached.');
+        },
+      },
+    });
+    const response = await handle(post({ title: 'Label', raw: { language: 'zpl', text: ZPL } }));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'print_failed', message: 'The printer at 192.168.1.60:9100 could not be reached.' });
+  });
+});
+
+describe('the cash drawer', () => {
+  test('opens for a site that may print, when one is set up', async () => {
+    const { handle, drawers } = agent({ counter: { escpos: true, drawer: true } });
+    const response = await handle(request('/drawer', { method: 'POST' }));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('access-control-allow-origin')).toBe(SITE);
+    expect(drawers).toEqual(['Counter printer']);
+  });
+
+  test('without one set up, the site is told so', async () => {
+    const response = await agent().handle(request('/drawer', { method: 'POST' }));
+    expect(response.status).toBe(409);
+    expect(((await response.json()) as { message: string }).message).toContain('No cash drawer is set up');
+  });
+
+  test('another site cannot open it', async () => {
+    const { handle, drawers } = agent({ counter: { drawer: true } });
+    expect((await handle(request('/drawer', { method: 'POST', origin: 'https://evil.example.net' }))).status).toBe(403);
+    expect((await handle(request('/drawer', { method: 'POST', origin: null }))).status).toBe(403);
+    expect(drawers).toHaveLength(0);
+  });
+});
+
+describe("a printer's status", () => {
+  test('is the receipt printer’s unless another is asked for', async () => {
+    const { handle } = agent({ counter: { condition: { ready: false, problems: ['paper-out'], message: 'Counter printer is out of paper.' } }, labels: {} });
+    const receipts = await handle(request('/printer-status'));
+    expect(receipts.status).toBe(200);
+    expect(await receipts.json()).toEqual({ printer: { kind: 'windows', name: 'Counter printer' }, ready: false, problems: ['paper-out'], jobs: 0, message: 'Counter printer is out of paper.' });
+    expect(((await (await handle(request('/printer-status?for=pages'))).json()) as { printer: { name: string } }).printer.name).toBe('Office printer');
+    expect(((await (await handle(request('/printer-status?for=labels'))).json()) as { printer: { name: string } }).printer.name).toBe('Label printer');
+    expect(((await (await handle(request(`/printer-status?printer=${encodeURIComponent('Dot matrix')}`))).json()) as { printer: { name: string } }).printer.name).toBe('Dot matrix');
+  });
+
+  test('of a label printer not set up, or of something else, is refused', async () => {
+    const { handle } = agent();
+    expect((await handle(request('/printer-status?for=labels'))).status).toBe(409);
+    expect((await handle(request('/printer-status?for=fax'))).status).toBe(400);
+    expect((await handle(request('/printer-status', { origin: 'https://evil.example.net' }))).status).toBe(403);
+  });
+
+  test('a printer on the network is not asked while it prints, as it would not answer', async () => {
+    let release = () => {};
+    const printing = new Promise<void>((done) => (release = done));
+    const { handle } = agent({ counter: { kind: 'network', escpos: true, print: () => printing } });
+    const job = handle(post({ title: 'Receipt', lines: [{ kind: 'text', text: 'Hi' }] }));
+    await Bun.sleep(10);
+    const during = (await (await handle(request('/printer-status'))).json()) as { message: string; ready: boolean };
+    expect(during).toMatchObject({ ready: true, message: 'Counter printer is printing.' });
+    release();
+    expect((await job).status).toBe(200);
+    const after = (await (await handle(request('/printer-status'))).json()) as { message: string };
+    expect(after.message).toBe('Counter printer is ready.');
   });
 });
 
@@ -219,8 +363,10 @@ describe('printing', () => {
   });
 
   test('a printer problem comes back in words the cashier can act on', async () => {
-    const { handle } = agent(async () => {
-      throw new PrintError('There is no printer called POS-80 on this computer.');
+    const { handle } = agent({
+      print: async () => {
+        throw new PrintError('There is no printer called POS-80 on this computer.');
+      },
     });
     const response = await handle(post(job));
     expect(response.status).toBe(502);
@@ -229,8 +375,10 @@ describe('printing', () => {
   });
 
   test('anything else that goes wrong is not shown as it is', async () => {
-    const { handle } = agent(async () => {
-      throw new Error('EPERM C:\\Users\\someone\\secret');
+    const { handle } = agent({
+      print: async () => {
+        throw new Error('EPERM C:\\Users\\someone\\secret');
+      },
     });
     expect(await (await handle(post(job))).json()).toEqual({ error: 'print_failed', message: 'The job could not be printed.' });
   });

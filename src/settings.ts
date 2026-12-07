@@ -8,10 +8,11 @@
  * `Origin`, which another site cannot change. No other site can read the page, nor show it inside
  * its own, so none can make the person click on it unawares. The page runs no script.
  */
-import { PRINTER_KIND_LABELS, documentJob, printJob, testPrintJob, type PrintedDocumentJob, type PrintedJob } from './protocol';
-import { DEFAULT_COLUMNS, normalizeSite, type AgentConfig, type PagePrinterConfig, type PrinterConfig } from './config';
+import { LABEL_LANGUAGES, LANGUAGE_NAMES, PRINTER_KIND_LABELS, documentJob, printJob, testPrintJob, type LabelLanguage, type PrintedDocumentJob, type PrintedJob, type PrintedRawJob, type PrinterCondition } from './protocol';
+import { DEFAULT_COLUMNS, normalizeSite, type AgentConfig, type DrawerConfig, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
 import { testPageHtml } from './documents';
-import { PrintError, type WindowsPrinter } from './printers';
+import { PrintError, type Printer, type WindowsPrinter } from './printers';
+import { testLabelJob } from './raw';
 import type { AgentState } from './state';
 
 export interface SettingsOptions {
@@ -22,6 +23,10 @@ export interface SettingsOptions {
   /** Prints in turn with everything else the companion prints. */
   print: (job: PrintedJob) => Promise<void>;
   printDocument: (job: PrintedDocumentJob, origin: string | null) => Promise<void>;
+  printRaw: (job: PrintedRawJob, printer: Printer) => Promise<void>;
+  openDrawer: () => Promise<void>;
+  /** How a printer is: ready, out of paper, offline. */
+  conditionOf: (printer: Printer) => Promise<PrinterCondition>;
 }
 
 /** A sent form, as the request reads it. */
@@ -55,8 +60,20 @@ function fromThisPage(request: Request): boolean {
 const escape = (text: string): string => text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`);
 
 const PRINTER_CACHE_MS = 20_000;
+/** How long the page waits to say how a printer is, before it shows without. */
+const CONDITION_WAIT_MS = 4000;
 
-export function settingsHandler({ state, version, log, listPrinters, print, printDocument }: SettingsOptions): (request: Request, url: URL) => Promise<Response> {
+/** A receipt printer's or a label printer's address on the network, `host` or `host:port`; null if it is not one. */
+function networkAddress(text: string): { host: string; port: number } | null {
+  const [host = '', port] = text.trim().split(':');
+  if (!/^[A-Za-z0-9.-]+$/.test(host) || (port !== undefined && !/^\d{1,5}$/.test(port))) return null;
+  return { host, port: port ? Number(port) : 9100 };
+}
+
+/** The cash drawer the form says is plugged in, if it does. */
+const drawerOf = (form: Form): DrawerConfig | undefined => (form.has('drawer') ? { pin: form.get('pin') === '5' ? 5 : 2 } : undefined);
+
+export function settingsHandler({ state, version, log, listPrinters, print, printDocument, printRaw, openDrawer, conditionOf }: SettingsOptions): (request: Request, url: URL) => Promise<Response> {
   // What the last change did, shown once on the page it comes back to.
   let flash: Notice | null = null;
   let printers: { at: number; list: Promise<WindowsPrinter[]> } | null = null;
@@ -86,25 +103,55 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
 
   const changePrinter = (form: Form): Response => {
     const kind = form.get('kind');
+    const drawer = drawerOf(form);
     let printer: PrinterConfig;
     if (kind === 'windows') {
       const name = String(form.get('name') ?? '').trim();
-      printer = name ? { kind: 'windows', name } : { kind: 'windows' };
+      printer = { kind: 'windows', ...(name ? { name } : {}), ...(form.has('escpos') ? { escpos: true } : {}), ...(drawer ? { drawer } : {}) };
     } else if (kind === 'network') {
-      const address = String(form.get('host') ?? '').trim();
-      const [host = '', port] = address.split(':');
-      if (!/^[A-Za-z0-9.-]+$/.test(host) || (port !== undefined && !/^\d{1,5}$/.test(port))) return back({ tone: 'error', text: 'Give the receipt printer’s address on the network, such as 192.168.1.50, as printed on its settings slip.' });
-      printer = { kind: 'network', host, port: port ? Number(port) : 9100, columns: Number(form.get('columns')) === 32 ? 32 : DEFAULT_COLUMNS, cut: form.has('cut') };
+      const address = networkAddress(String(form.get('host') ?? ''));
+      if (!address) return back({ tone: 'error', text: 'Give the receipt printer’s address on the network, such as 192.168.1.50, as printed on its settings slip.' });
+      printer = { kind: 'network', ...address, columns: Number(form.get('columns')) === 32 ? 32 : DEFAULT_COLUMNS, cut: form.has('cut'), ...(drawer ? { drawer } : {}) };
     } else if (kind === 'folder' && state.config.printer.kind === 'folder') {
-      printer = { ...state.config.printer, path: String(form.get('path') ?? '').trim() || state.config.printer.path };
+      const { drawer: _, ...current } = state.config.printer;
+      printer = { ...current, path: String(form.get('path') ?? '').trim() || current.path, ...(drawer ? { drawer } : {}) };
     } else return back({ tone: 'error', text: 'Choose a printer.' });
     try {
       state.update((config) => ({ ...config, printer }));
     } catch {
       return back({ tone: 'error', text: 'That printer cannot be used. Check what was entered.' });
     }
-    log(`settings: prints on ${state.printer.name}`);
-    return back({ tone: 'ok', text: `Receipts now print on ${state.printer.name}. Print a test page to check it.` });
+    log(`settings: prints on ${state.printer.name}${drawer ? `, with a cash drawer on pin ${drawer.pin}` : ''}`);
+    return back({ tone: 'ok', text: `Receipts now print on ${state.printer.name}. Print a test page to check it${drawer ? ', and open the cash drawer' : ''}.` });
+  };
+
+  const changeLabels = (form: Form): Response => {
+    const kind = form.get('kind');
+    const asked = String(form.get('language') ?? '');
+    const language: LabelLanguage = (LABEL_LANGUAGES as readonly string[]).includes(asked) ? (asked as LabelLanguage) : 'zpl';
+    let labels: LabelPrinterConfig | undefined;
+    if (kind === 'none') labels = undefined;
+    else if (kind === 'windows') {
+      const name = String(form.get('name') ?? '').trim();
+      if (!name) return back({ tone: 'error', text: 'Choose the label printer from the list.' });
+      labels = { kind: 'windows', name, language };
+    } else if (kind === 'network') {
+      const address = networkAddress(String(form.get('host') ?? ''));
+      if (!address) return back({ tone: 'error', text: 'Give the label printer’s address on the network, such as 192.168.1.60, as printed on its settings label.' });
+      labels = { kind: 'network', ...address, language };
+    } else if (kind === 'folder' && state.config.labels?.kind === 'folder') labels = { ...state.config.labels, language };
+    else return back({ tone: 'error', text: 'Choose a label printer, or none.' });
+    try {
+      state.update((config) => ({ ...config, labels }));
+    } catch {
+      return back({ tone: 'error', text: 'That label printer cannot be used. Check what was entered.' });
+    }
+    if (!state.labels) {
+      log('settings: no printer for labels');
+      return back({ tone: 'ok', text: 'No printer for labels is set up now. Apps that print labels will be told so.' });
+    }
+    log(`settings: labels print on ${state.labels.name}, in ${language}`);
+    return back({ tone: 'ok', text: `Labels now print on ${state.labels.name}. Print a test label to check it.` });
   };
 
   const changePages = (form: Form): Response => {
@@ -120,7 +167,30 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
     return back({ tone: 'ok', text: `PDFs and other documents now print on ${state.pages.name}. Print a test page to check it.` });
   };
 
-  const failed = (error: unknown) => back({ tone: 'error', text: error instanceof PrintError ? error.message : 'The test page could not be printed.' });
+  const failed = (error: unknown, what = 'The test page could not be printed.') => back({ tone: 'error', text: error instanceof PrintError ? error.message : what });
+
+  const testLabel = async (): Promise<Response> => {
+    const labels = state.labels;
+    if (!labels) return back({ tone: 'error', text: 'Choose a printer for labels first.' });
+    const language = labels.language ?? 'zpl';
+    const job = testLabelJob(language, new Date().toLocaleString());
+    if (!job) return back({ tone: 'error', text: `There is no test label in ${LANGUAGE_NAMES[language]}. Print a label from the app to check the printer.` });
+    try {
+      await printRaw(job, labels);
+      return back({ tone: 'ok', text: `A test label went to ${labels.name}. If nothing came out, or only letters and signs, check its language: the printer may take another.` });
+    } catch (error) {
+      return failed(error, 'The test label could not be printed.');
+    }
+  };
+
+  const testDrawer = async (): Promise<Response> => {
+    try {
+      await openDrawer();
+      return back({ tone: 'ok', text: `${state.printer.name} was told to open the cash drawer. If it stayed shut, check that its cable is in the printer’s drawer socket, or choose the other connector.` });
+    } catch (error) {
+      return failed(error, 'The cash drawer could not be opened.');
+    }
+  };
 
   const testPage = async (): Promise<Response> => {
     try {
@@ -148,7 +218,19 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
       const notice = flash;
       flash = null;
       const asked = normalizeSite(url.searchParams.get('site') ?? '');
-      const html = renderSettings({ config: state.config, printerName: state.printer.name, pagesName: state.pages.name, printers: await knownPrinters(), notice, asked, welcome: url.searchParams.has('welcome'), version });
+      const [printers, conditions] = await Promise.all([knownPrinters(), currentConditions()]);
+      const html = renderSettings({
+        config: state.config,
+        printerName: state.printer.name,
+        pagesName: state.pages.name,
+        labelsName: state.labels?.name ?? null,
+        conditions,
+        printers,
+        notice,
+        asked,
+        welcome: url.searchParams.has('welcome'),
+        version,
+      });
       return new Response(html, { headers: PAGE_HEADERS });
     }
     if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
@@ -163,8 +245,28 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
     if (url.pathname === '/settings/test') return testPage();
     if (url.pathname === '/settings/pages') return changePages(form);
     if (url.pathname === '/settings/pages/test') return testDocument();
+    if (url.pathname === '/settings/labels') return changeLabels(form);
+    if (url.pathname === '/settings/labels/test') return testLabel();
+    if (url.pathname === '/settings/drawer') return testDrawer();
     return new Response('Not found', { status: 404 });
   };
+
+  /** How each printer set up is, asked once for a printer set up for two kinds; none for one that is slow to say. */
+  async function currentConditions(): Promise<SettingsView['conditions']> {
+    const asked = new Map<string, Promise<PrinterCondition | null>>();
+    const of = (printer: Printer | null) => {
+      if (!printer) return Promise.resolve(null);
+      const key = `${printer.kind}:${printer.name}`;
+      let condition = asked.get(key);
+      if (!condition) {
+        condition = Promise.race([conditionOf(printer).catch(() => null), Bun.sleep(CONDITION_WAIT_MS).then(() => null)]);
+        asked.set(key, condition);
+      }
+      return condition;
+    };
+    const [printer, pages, labels] = await Promise.all([of(state.printer), of(state.pages), of(state.labels)]);
+    return { printer, pages, labels };
+  }
 }
 
 /* ----------------------------------- page ----------------------------------- */
@@ -174,6 +276,10 @@ export interface SettingsView {
   printerName: string;
   /** Where documents print. */
   pagesName: string;
+  /** Where label printers' commands print; null when none is set up. */
+  labelsName: string | null;
+  /** How each printer is, where it said in time. */
+  conditions: { printer: PrinterCondition | null; pages: PrinterCondition | null; labels: PrinterCondition | null };
   printers: WindowsPrinter[];
   notice: Notice | null;
   /** A site that asks to print, from `?site=`. */
@@ -183,8 +289,8 @@ export interface SettingsView {
 }
 
 const STYLE = `
-:root { color-scheme: light dark; --fg: #1d232a; --muted: #5d6874; --line: #d9dee3; --bg: #f6f7f9; --card: #fff; --brand: #0f6b5c; --ok: #e5f4ef; --error: #fbe9e7; }
-@media (prefers-color-scheme: dark) { :root { --fg: #e8ecef; --muted: #9aa6b1; --line: #33404a; --bg: #12171b; --card: #1a2126; --brand: #4cc2a6; --ok: #173a31; --error: #4a2420; } }
+:root { color-scheme: light dark; --fg: #1d232a; --muted: #5d6874; --line: #d9dee3; --bg: #f6f7f9; --card: #fff; --brand: #0f6b5c; --ok: #e5f4ef; --error: #fbe9e7; --problem: #b3261e; }
+@media (prefers-color-scheme: dark) { :root { --fg: #e8ecef; --muted: #9aa6b1; --line: #33404a; --bg: #12171b; --card: #1a2126; --brand: #4cc2a6; --ok: #173a31; --error: #4a2420; --problem: #ff8a80; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 "Segoe UI", system-ui, sans-serif; }
 main { max-width: 680px; margin: 0 auto; padding: 32px 20px 48px; }
@@ -208,10 +314,22 @@ ul.sites { list-style: none; margin: 0; padding: 0; }
 ul.sites li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
 footer { margin-top: 20px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.extra { margin-top: 16px; padding-top: 4px; border-top: 1px solid var(--line); }
+.state { margin: 6px 0 0; font-size: 13px; display: flex; gap: 8px; align-items: baseline; }
+.state::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.state.ready::before { background: var(--brand); }
+.state.problem { color: var(--problem); font-weight: 600; } .state.problem::before { background: var(--problem); }
 `;
 
 const checked = (on: boolean) => (on ? ' checked' : '');
 const selected = (on: boolean) => (on ? ' selected' : '');
+
+/** One line on how a printer is, beside a dot: ready, a problem, or not known. */
+function conditionLine(condition: PrinterCondition | null): string {
+  if (!condition) return '';
+  const tone = condition.ready === true ? 'ready' : condition.ready === false ? 'problem' : 'unknown';
+  return `<p class="state ${tone}" role="status">${escape(condition.message)}</p>`;
+}
 
 function printerSection(view: SettingsView): string {
   const current = view.config.printer;
@@ -224,15 +342,20 @@ function printerSection(view: SettingsView): string {
   const options = [`<option value=""${selected(!windowsName)}>The default printer${standard ? ` (${escape(standard)})` : ''}</option>`, ...names.map((name) => `<option${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
   const folder =
     current.kind === 'folder'
-      ? `<label class="choice"><input type="radio" name="kind" value="folder" checked> <span><strong>${PRINTER_KIND_LABELS.folder}</strong><span class="muted">Each job is saved as a text file, for trying Print Companion out.</span></span></label>
+      ? `<label class="choice"><input type="radio" name="kind" value="folder" checked> <span><strong>${PRINTER_KIND_LABELS.folder}</strong><span class="muted">Each job is saved as a file, for trying Print Companion out.</span></span></label>
       <div class="sub"><label class="field">Folder <input type="text" name="path" value="${escape(current.path)}"></label></div>`
       : '';
+  const drawer = current.drawer;
   return `<section>
   <h2>Printer for receipts</h2>
   <p class="muted">Receipts, slips and tickets print on <strong>${escape(view.printerName)}</strong>.</p>
+  ${conditionLine(view.conditions.printer)}
   <form method="post" action="/settings/printer">
     <label class="choice"><input type="radio" name="kind" value="windows"${checked(current.kind === 'windows')}> <span><strong>A printer on this computer</strong><span class="muted">A page printer (A4, A5), or a receipt printer that has a Windows driver.</span></span></label>
-    <div class="sub"><label class="field">Printer <select name="name">${options}</select></label></div>
+    <div class="sub">
+      <label class="field">Printer <select name="name">${options}</select></label>
+      <label class="choice"><input type="checkbox" name="escpos"${checked(current.kind === 'windows' && Boolean(current.escpos))}> <span>It takes ESC/POS commands<span class="muted">Tick this for a receipt printer (Epson, TVS, Xprinter and most others), so apps that send their own receipt commands can print on it. Never for a page printer.</span></span></label>
+    </div>
     <label class="choice"><input type="radio" name="kind" value="network"${checked(current.kind === 'network')}> <span><strong>A receipt printer on the network</strong><span class="muted">An ESC/POS receipt printer (Epson, TVS, Xprinter and most others) with its own address.</span></span></label>
     <div class="sub">
       <label class="field">Address <input type="text" name="host" placeholder="192.168.1.50" value="${escape(network ? `${network.host}${network.port === 9100 ? '' : `:${network.port}`}` : '')}"></label>
@@ -240,9 +363,47 @@ function printerSection(view: SettingsView): string {
       <label class="choice"><input type="checkbox" name="cut"${checked(network ? network.cut : true)}> <span>Cut the paper after each receipt</span></label>
     </div>
     ${folder}
+    <div class="extra">
+      <label class="choice"><input type="checkbox" name="drawer"${checked(Boolean(drawer))}> <span><strong>A cash drawer is plugged into the receipt printer</strong><span class="muted">Apps can then open it, such as when a payment is taken in cash.</span></span></label>
+      <div class="sub"><label class="field">Its connector <select name="pin"><option value="2"${selected(drawer?.pin !== 5)}>Pin 2 (most drawers)</option><option value="5"${selected(drawer?.pin === 5)}>Pin 5</option></select></label></div>
+    </div>
     <div class="actions"><button class="primary">Save printer</button></div>
   </form>
-  <form method="post" action="/settings/test" class="actions"><button>Print a test page</button></form>
+  <div class="actions">
+    <form method="post" action="/settings/test"><button>Print a test page</button></form>
+    ${drawer ? '<form method="post" action="/settings/drawer"><button>Open the cash drawer</button></form>' : ''}
+  </div>
+</section>`;
+}
+
+function labelsSection(view: SettingsView): string {
+  const current = view.config.labels;
+  const windowsName = current?.kind === 'windows' ? current.name : '';
+  const network = current?.kind === 'network' ? current : null;
+  const names = view.printers.map((printer) => printer.name);
+  if (windowsName && !names.includes(windowsName)) names.unshift(windowsName);
+  const options = [`<option value=""${selected(!windowsName)}>Choose the label printer</option>`, ...names.map((name) => `<option${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
+  const language = current?.language ?? 'zpl';
+  const languages = LABEL_LANGUAGES.map((one) => `<option value="${one}"${selected(one === language)}>${escape(LANGUAGE_NAMES[one])}</option>`).join('');
+  const folder =
+    current?.kind === 'folder'
+      ? `<label class="choice"><input type="radio" name="kind" value="folder" checked> <span><strong>${PRINTER_KIND_LABELS.folder}</strong><span class="muted">Each label is saved as a file in ${escape(current.path)}.</span></span></label>`
+      : '';
+  return `<section>
+  <h2>Printer for labels</h2>
+  <p class="muted">Label printers print what apps send in the printer’s own language: price tags, barcodes, shipping labels. ${view.labelsName ? `Labels print on <strong>${escape(view.labelsName)}</strong>.` : 'None is set up.'}</p>
+  ${conditionLine(view.conditions.labels)}
+  <form method="post" action="/settings/labels">
+    <label class="choice"><input type="radio" name="kind" value="none"${checked(!current)}> <span><strong>None</strong></span></label>
+    <label class="choice"><input type="radio" name="kind" value="windows"${checked(current?.kind === 'windows')}> <span><strong>A printer on this computer</strong><span class="muted">A label printer installed in Windows with its maker’s driver.</span></span></label>
+    <div class="sub"><label class="field">Printer <select name="name">${options}</select></label></div>
+    <label class="choice"><input type="radio" name="kind" value="network"${checked(current?.kind === 'network')}> <span><strong>A label printer on the network</strong><span class="muted">One with its own address, which takes commands on port 9100.</span></span></label>
+    <div class="sub"><label class="field">Address <input type="text" name="host" placeholder="192.168.1.60" value="${escape(network ? `${network.host}${network.port === 9100 ? '' : `:${network.port}`}` : '')}"></label></div>
+    ${folder}
+    <div class="extra"><label class="field">Its language <select name="language">${languages}</select></label></div>
+    <div class="actions"><button class="primary">Save printer</button></div>
+  </form>
+  ${current ? '<form method="post" action="/settings/labels/test" class="actions"><button>Print a test label</button></form>' : ''}
 </section>`;
 }
 
@@ -264,6 +425,7 @@ function pagesSection(view: SettingsView): string {
   return `<section>
   <h2>Printer for pages</h2>
   <p class="muted">PDFs, pictures and web pages, such as certificates, reports and letters, print on <strong>${escape(view.pagesName)}</strong>.</p>
+  ${conditionLine(view.conditions.pages)}
   <form method="post" action="/settings/pages">
     <label class="field">Printer <select name="pages">${options}</select></label>
     <div class="actions"><button class="primary">Save printer</button></div>
@@ -313,6 +475,7 @@ export function renderSettings(view: SettingsView): string {
 ${welcome}${notice}${ask}
 ${printerSection(view)}
 ${pagesSection(view)}
+${labelsSection(view)}
 ${sitesSection(view)}
 <footer class="muted">To remove it, open Windows Settings, then Apps, and uninstall Print Companion.</footer>
 </main></body>

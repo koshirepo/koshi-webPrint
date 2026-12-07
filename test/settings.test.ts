@@ -1,46 +1,73 @@
 import { describe, expect, test } from 'bun:test';
-import type { PrintedDocumentJob, PrintedJob } from '../src/protocol';
+import type { PrintedDocumentJob, PrintedJob, PrintedRawJob, PrinterCondition } from '../src/protocol';
 import { agentConfig, type AgentConfigInput } from '../src/config';
-import { PrintError, pagePrinterFor, printerFor, type Printer } from '../src/printers';
+import { PrintError, labelPrinterFor, pagePrinterFor, printerFor, type Printer } from '../src/printers';
 import { createHandler } from '../src/server';
 import { agentState } from '../src/state';
 
 const HOME = 'http://127.0.0.1:17777';
 
+interface Extra {
+  printRaw?: Printer['printRaw'];
+  openDrawer?: () => Promise<void>;
+  /** How each printer says it is, by its name. Ready unless said. */
+  conditions?: Record<string, Partial<PrinterCondition>>;
+}
+
 /** Printers that keep what they are sent, and never print: this computer's default printer may be a real one. */
-function agent(initial: AgentConfigInput = {}, print?: Printer['print'], printDocument?: Printer['printDocument']) {
+function agent(initial: AgentConfigInput = {}, print?: Printer['print'], printDocument?: Printer['printDocument'], extra: Extra = {}) {
   const printed: PrintedJob[] = [];
   const documents: PrintedDocumentJob[] = [];
+  const raw: (PrintedRawJob & { on: string })[] = [];
+  const drawers: string[] = [];
   const saved: unknown[] = [];
+  /** The real printer as set up, keeping what it is sent; asked how it is, it says what the test says. */
+  const quiet = (printer: Printer): Printer => ({
+    ...printer,
+    print: async () => {
+      throw new Error('not the printer for lines');
+    },
+    printDocument: async () => {
+      throw new Error('not the printer for documents');
+    },
+    printRaw: async (job) => {
+      if (extra.printRaw) await extra.printRaw(job);
+      raw.push({ ...job, on: printer.name });
+    },
+    openDrawer: printer.openDrawer
+      ? async () => {
+          if (extra.openDrawer) await extra.openDrawer();
+          drawers.push(printer.name);
+        }
+      : null,
+    condition: async () => ({ printer: { kind: printer.kind, name: printer.name }, ready: true, problems: [], jobs: 0, message: `${printer.name} is ready.`, ...extra.conditions?.[printer.name] }),
+  });
   const state = agentState(
     agentConfig.parse(initial),
     (next) => {
       saved.push(next);
       return agentConfig.parse(next);
     },
-    (config) => ({
-      ...printerFor(config),
-      print: async (job) => {
-        if (print) await print(job);
-        printed.push(job);
-      },
-      printDocument: async () => {
-        throw new Error('not the printer for documents');
-      },
-    }),
-    (config) => ({
-      ...pagePrinterFor(config),
-      print: async () => {
-        throw new Error('not the printer for lines');
-      },
-      printDocument: async (job) => {
-        if (printDocument) await printDocument(job, null);
-        documents.push(job);
-      },
-    }),
+    {
+      printer: (config) => ({
+        ...quiet(printerFor(config)),
+        print: async (job) => {
+          if (print) await print(job);
+          printed.push(job);
+        },
+      }),
+      pages: (config) => ({
+        ...quiet(pagePrinterFor(config)),
+        printDocument: async (job) => {
+          if (printDocument) await printDocument(job, null);
+          documents.push(job);
+        },
+      }),
+      labels: (config) => quiet(labelPrinterFor(config)),
+    },
   );
-  const handle = createHandler({ state, version: '0.2.0', listPrinters: async () => [{ name: 'EPSON L130 Series', isDefault: true }, { name: 'TVS RP3160', isDefault: false }] });
-  return { handle, state, printed, documents, saved };
+  const handle = createHandler({ state, version: '0.2.0', listPrinters: async () => [{ name: 'EPSON L130 Series', isDefault: true }, { name: 'TVS RP3160', isDefault: false }, { name: 'TSC TE244', isDefault: false }] });
+  return { handle, state, printed, documents, raw, drawers, saved };
 }
 
 const get = (path: string) => new Request(`${HOME}${path}`, { headers: { host: '127.0.0.1:17777' } });
@@ -183,5 +210,81 @@ describe('the settings page', () => {
       throw new PrintError('The printer at 10.0.0.9:9100 could not be reached.');
     });
     expect(await submit(jammed.handle, '/settings/test', {})).toContain('could not be reached');
+  });
+
+  test('a receipt printer on this computer is said to take ESC/POS, and a cash drawer is plugged in', async () => {
+    const { handle, state, drawers } = agent();
+    expect(await (await handle(get('/settings'))).text()).not.toContain('Open the cash drawer');
+    await submit(handle, '/settings/printer', { kind: 'windows', name: 'TVS RP3160', escpos: 'on' });
+    expect(state.config.printer).toEqual({ kind: 'windows', name: 'TVS RP3160', escpos: true });
+    expect(state.printer.escpos).toBe(true);
+    expect(state.printer.openDrawer).toBeNull();
+
+    const page = await submit(handle, '/settings/printer', { kind: 'windows', name: 'TVS RP3160', escpos: 'on', drawer: 'on', pin: '5' });
+    expect(state.config.printer).toEqual({ kind: 'windows', name: 'TVS RP3160', escpos: true, drawer: { pin: 5 } });
+    expect(page).toContain('and open the cash drawer');
+    expect(page).toContain('<option value="5" selected>Pin 5</option>');
+    expect(await submit(handle, '/settings/drawer', {})).toContain('was told to open the cash drawer');
+    expect(drawers).toEqual(['TVS RP3160']);
+
+    await submit(handle, '/settings/printer', { kind: 'network', host: '192.168.1.50', columns: '48', cut: 'on', drawer: 'on', pin: '2' });
+    expect(state.config.printer).toEqual({ kind: 'network', host: '192.168.1.50', port: 9100, columns: 48, cut: true, drawer: { pin: 2 } });
+    await submit(handle, '/settings/printer', { kind: 'windows', name: 'EPSON L130 Series' });
+    expect(state.config.printer).toEqual({ kind: 'windows', name: 'EPSON L130 Series' });
+    expect(state.printer.escpos).toBe(false);
+    expect(await (await handle(get('/settings'))).text()).not.toContain('Open the cash drawer');
+  });
+
+  test('a drawer that will not open says why', async () => {
+    const { handle } = agent({ printer: { kind: 'network', host: '10.0.0.9', drawer: { pin: 2 } } }, undefined, undefined, {
+      openDrawer: async () => {
+        throw new PrintError('The printer at 10.0.0.9:9100 could not be reached.');
+      },
+    });
+    expect(await submit(handle, '/settings/drawer', {})).toContain('could not be reached');
+  });
+
+  test('a label printer is chosen, with its language, and prints a test label in it', async () => {
+    const { handle, state, raw } = agent();
+    const empty = await (await handle(get('/settings'))).text();
+    expect(empty).toContain('Printer for labels');
+    expect(empty).toContain('None is set up.');
+    expect(empty).not.toContain('Print a test label');
+
+    expect(await submit(handle, '/settings/labels', { kind: 'windows', name: '', language: 'tspl' })).toContain('Choose the label printer');
+    expect(state.config.labels).toBeUndefined();
+
+    const page = await submit(handle, '/settings/labels', { kind: 'windows', name: 'TSC TE244', language: 'tspl' });
+    expect(state.config.labels).toEqual({ kind: 'windows', name: 'TSC TE244', language: 'tspl' });
+    expect(page).toContain('Labels now print on TSC TE244');
+    expect(page).toContain('<option value="tspl" selected>TSPL (TSC, and most low-cost label printers)</option>');
+
+    expect(await submit(handle, '/settings/labels/test', {})).toContain('A test label went to TSC TE244');
+    expect(raw[0]!.on).toBe('TSC TE244');
+    expect(raw[0]!.raw.language).toBe('tspl');
+    expect(Buffer.from(raw[0]!.raw.bytes).toString('latin1')).toStartWith('CLS\r\n');
+
+    await submit(handle, '/settings/labels', { kind: 'network', host: '192.168.1.60:6101', language: 'zpl' });
+    expect(state.config.labels).toEqual({ kind: 'network', host: '192.168.1.60', port: 6101, language: 'zpl' });
+    expect(await submit(handle, '/settings/labels', { kind: 'network', host: 'label printer', language: 'zpl' })).toContain('address on the network');
+
+    await submit(handle, '/settings/labels', { kind: 'none', language: 'zpl' });
+    expect(state.config.labels).toBeUndefined();
+    expect(state.labels).toBeNull();
+  });
+
+  test('a label language with no test label says so', async () => {
+    const { handle, raw } = agent({ labels: { kind: 'windows', name: 'Datamax', language: 'dpl' } });
+    expect(await submit(handle, '/settings/labels/test', {})).toContain('There is no test label in DPL');
+    expect(raw).toHaveLength(0);
+  });
+
+  test('shows how each printer is, and a problem stands out', async () => {
+    const { handle } = agent({ printer: { kind: 'windows', name: 'TVS RP3160' }, pages: { kind: 'windows', name: 'EPSON L130 Series' } }, undefined, undefined, {
+      conditions: { 'TVS RP3160': { ready: false, problems: ['paper-out'], message: 'TVS RP3160 is out of paper.' } },
+    });
+    const html = await (await handle(get('/settings'))).text();
+    expect(html).toContain('<p class="state problem" role="status">TVS RP3160 is out of paper.</p>');
+    expect(html).toContain('<p class="state ready" role="status">EPSON L130 Series is ready.</p>');
   });
 });

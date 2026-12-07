@@ -50,23 +50,31 @@ and fails when none is: offer the installer in the second case, the page above i
 ```json
 {
   "agent": "print-companion",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "protocol": 1,
-  "features": ["lines", "pdf", "image", "html", "printers", "page-options"],
-  "printer": { "kind": "network", "name": "192.168.1.50:9100" },
-  "pages": { "kind": "windows", "name": "EPSON L130 Series" }
+  "features": ["lines", "pdf", "image", "html", "printers", "page-options", "raw", "drawer", "printer-status"],
+  "printer": { "kind": "network", "name": "192.168.1.50:9100", "escpos": true, "drawer": true },
+  "pages": { "kind": "windows", "name": "EPSON L130 Series" },
+  "labels": { "kind": "windows", "name": "TSC TE244", "language": "tspl" }
 }
 ```
 
 - `agent` is always `print-companion`: check it, since another program could answer on the port.
 - `protocol` is raised only when something an older app relies on changes. This page is version 1.
-- `features` says what this companion prints, beyond lines: check it before sending a document.
-  A companion from before documents (0.3) has no `features` and no `pages`: treat it as
-  `["lines"]`, printing on `printer`.
-- `printer` is where jobs laid out as lines print (receipts), `pages` where documents print. Each
-  `kind` is `windows` (a printer on the computer), `network` (an ESC/POS receipt printer on the
-  network) or `folder` (no printer: jobs are saved as files). `name` is how the companion's page
-  names it.
+- `features` says what this companion does, beyond printing lines: check it before sending a
+  document (`pdf`, `image`, `html`), printer commands (`raw`), opening the cash drawer (`drawer`) or
+  asking how a printer is (`printer-status`). A companion from before documents (0.3) has no
+  `features` and no `pages`: treat it as `["lines"]`, printing on `printer`. One from before printer
+  commands (0.4) has no `labels`, and no `escpos` or `drawer` in `printer`: treat them as `null`,
+  `false` and `false`.
+- `printer` is where jobs laid out as lines print (receipts), and ESC/POS commands. `escpos` says
+  it takes ESC/POS commands (a receipt printer); `drawer` that a cash drawer is plugged into it.
+- `pages` is where documents print.
+- `labels` is where label printers' commands print, with the printer's `language`; `null` when no
+  label printer is set up.
+- Each `kind` is `windows` (a printer on the computer), `network` (a receipt or label printer on
+  the network, on its raw port) or `folder` (no printer: jobs are saved as files). `name` is how
+  the companion's page names it.
 
 Every answer also carries `X-Print-Companion: <version>`.
 
@@ -81,13 +89,62 @@ The printers on the computer, for an app that lets people choose one per kind of
     { "name": "EPSON L130 Series", "default": true },
     { "name": "TVS RP3160", "default": false }
   ],
-  "printer": { "kind": "windows", "name": "TVS RP3160" },
-  "pages": { "kind": "windows", "name": "EPSON L130 Series" }
+  "printer": { "kind": "windows", "name": "TVS RP3160", "escpos": true, "drawer": false },
+  "pages": { "kind": "windows", "name": "EPSON L130 Series" },
+  "labels": null
 }
 ```
 
 A job sent with `"printer": "<name>"` prints on that printer instead of the one set up for it.
 Leave it out to print where the person at the computer chose, which suits most apps.
+
+## `GET /printer-status`
+
+How a printer is, as far as it tells: whether it can print now, and what is wrong (needs the
+`printer-status` feature). `?for=receipts` (the default), `?for=pages` or `?for=labels` asks about
+the printer set up for that; `?printer=<name>` about a printer on the computer by its name.
+
+```json
+{
+  "printer": { "kind": "network", "name": "192.168.1.50:9100" },
+  "ready": false,
+  "problems": ["paper-out"],
+  "jobs": null,
+  "message": "192.168.1.50:9100 is out of paper."
+}
+```
+
+| Field      | What it is                                                                                                       |
+| ---------- | ---------------------------------------------------------------------------------------------------------------- |
+| `ready`    | `true`: nothing it knows of stops it printing. `false`: something in `problems` does. `null`: it does not say.   |
+| `problems` | Any of `not-found`, `offline`, `paused`, `paper-out`, `paper-jam`, `cover-open`, `ribbon-out`, `ink-out`, `output-full`, `error`, and the warnings `paper-low` and `ink-low`, which do not stop it yet. |
+| `jobs`     | Jobs waiting in Windows' queue for it; `null` for a printer without one (on the network, a folder).             |
+| `message`  | In words, for the person at the computer: show it as it is.                                                     |
+
+What a printer tells depends on the printer:
+
+- **A printer on the computer** is described by Windows' queue, which knows what its driver and
+  port tell it: much for most office printers, often only "offline" (and sometimes not even that)
+  for a receipt printer.
+- **A receipt printer on the network** is asked itself, with ESC/POS's real-time status commands
+  (`DLE EOT`), which most answer even when stopped: cover open, out of paper, paper running low.
+  One that does not answer is `ready: null`; one that cannot be reached is `offline`. While the
+  companion is printing on it, it answers `ready: true` with "is printing" without asking it.
+- **A label printer on the network** is asked in ZPL (`~HS`) or TSPL (`ESC !?`): out of paper or
+  ribbon, head open, paused. In another language, only whether it can be reached.
+- **A folder** is always ready.
+
+`?for=labels` with no label printer set up answers `409` `not_set_up`, as below.
+
+## `POST /drawer`
+
+Opens the cash drawer plugged into the receipt printer (needs the `drawer` feature), with no body.
+The person at the computer says on the companion's page that a drawer is plugged in, and which pin
+it is wired to; `status.printer.drawer` tells an app whether one is. The companion sends the
+receipt printer ESC/POS's pulse (`ESC p`), in turn with the jobs it prints.
+
+Answers `{ "ok": true }`, `409` `not_set_up` when no drawer is set up, or `502` `print_failed` when
+the printer could not be reached. A printer cannot tell whether the drawer really opened.
 
 ## `POST /print`
 
@@ -96,7 +153,8 @@ one at a time, in the order they arrive, and answers once the job is printed (or
 Windows' queue), so allow a minute or more before giving up on an answer, and several for a long
 document.
 
-A job is either laid out as lines (it has `lines`), or a finished document (it has `document`).
+A job is laid out as lines (it has `lines`), a finished document (it has `document`), or the
+printer's own commands (it has `raw`).
 
 ### Lines
 
@@ -186,7 +244,54 @@ A web page is laid out on the paper `size` names, turned by `orientation`, and t
 own `@page` size; with neither, its own `@page` size decides, or else the printer's paper. PDF
 pages and pictures are drawn by Windows at up to 600 dots per inch, the printer's own resolution.
 
-### Answers, for both
+### Printer commands
+
+Commands in the printer's own language, sent to it byte for byte, past any driver (needs the `raw`
+feature): a receipt an app lays out itself in ESC/POS, with its own logo, barcodes or QR codes; a
+label in ZPL or TSPL; a form for a dot-matrix printer.
+
+```json
+{
+  "title": "Label A-12",
+  "raw": { "language": "zpl", "text": "^XA^FO40,40^A0N,40,40^FDShelf A-12^FS^XZ" },
+  "copies": 1
+}
+```
+
+| Field     | What it is                                                                                                   |
+| --------- | ------------------------------------------------------------------------------------------------------------ |
+| `title`   | The job's name in the printer's queue. 1 to 100 characters.                                                  |
+| `raw`     | `language`, and the commands as `data` (base64, plain or a `data:` address, up to 24 MB) or as `text`.      |
+| `copies`  | 1 to 5. 1 if left out. The commands are sent that many times over, as one job.                              |
+| `printer` | A printer's name from `GET /printers`. Left out: the printer set up for the language, below.                |
+
+`text` is sent one byte for each character, so every character must be one of the first 256
+(`"\u001b"` is ESC, `"é"` is the byte 0xE9). Anything else, such as UTF-8 text for a ZPL
+printer set to `^CI28`, goes as `data`.
+
+| `language` | For                                                   | Prints on, unless the job names a printer                                     |
+| ---------- | ----------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `escpos`   | Receipt printers: Epson, TVS, Xprinter and most others | The printer for receipts, once the person at the computer has said it takes ESC/POS (always so for one on the network). |
+| `zpl`      | Zebra label printers                                   | The printer for labels.                                                       |
+| `epl`      | Older Zebra and Eltron label printers                  | The printer for labels.                                                       |
+| `tspl`     | TSC, and most low-cost label printers                  | The printer for labels.                                                       |
+| `cpcl`     | Zebra mobile printers                                  | The printer for labels.                                                       |
+| `dpl`      | Honeywell Datamax label printers                       | The printer for labels.                                                       |
+| `sbpl`     | SATO label printers                                    | The printer for labels.                                                       |
+| `escp`     | Dot-matrix printers                                    | Only the printer the job names.                                               |
+| `pcl`      | Laser printers                                         | Only the printer the job names.                                               |
+
+The companion does not read the commands: sent to a printer that speaks another language, they
+print as stray letters, or nothing. A printer on the computer gets them through Windows' queue as
+`RAW`; one whose driver is of the newer kind (a version 4 driver, such as Microsoft Print to PDF's)
+would drop them, so the job is refused (`502`) and the message says to install the maker's driver
+or Generic / Text Only. A printer on the network gets them on its raw port (9100 unless set up
+otherwise). A folder keeps them as a file (`.bin` for ESC/POS, `.zpl`, `.tspl` and so on).
+
+When the printer a job needs is not set up (no label printer, or a receipt printer not said to take
+ESC/POS), the companion answers `409` `not_set_up`, and its message says what to set up.
+
+### Answers, for every job
 
 | Status | Body                                                    | Means                                                                      |
 | ------ | ------------------------------------------------------- | -------------------------------------------------------------------------- |
@@ -194,5 +299,6 @@ pages and pictures are drawn by Windows at up to 600 dots per inch, the printer'
 | `400`  | `{ "error": "invalid_job", "message": "…" }`            | The body is not JSON.                                                      |
 | `413`  | `{ "error": "too_large", "message": "…" }`              | Over 34 MB.                                                                |
 | `415`  | `{ "error": "unsupported_media_type", "message": "…" }` | Not sent as `application/json`.                                            |
+| `409`  | `{ "error": "not_set_up", "message": "…" }`             | What the job needs is not set up on that computer: a printer for labels, a receipt printer that takes ESC/POS, a cash drawer. `message` says what to set up on the companion's page. |
 | `422`  | `{ "error": "invalid_job", "message": "…" }`            | Not a job this companion can print: wrong fields, a file that is not what its `type` says, or something newer than the companion. `message` names the field. |
 | `502`  | `{ "error": "print_failed", "message": "…" }`           | The printer did not print it: offline, out of paper, not found, no such paper, a damaged PDF. Show `message`; it is written for the person at the computer. |

@@ -12,15 +12,25 @@ It prints:
 - **PDFs, pictures (PNG, JPEG) and web pages**: certificates, report cards, letters, with the
   paper size, orientation, margins, scaling, colour and two-sided printing the app asks for. A web
   page is laid out by Microsoft Edge, which every Windows computer has, as it would print from the
-  browser.
+  browser;
+- **the printer's own commands**, sent as they are: receipts an app lays out itself in ESC/POS,
+  labels in ZPL (Zebra), TSPL (TSC and most low-cost label printers), EPL, CPCL, DPL or SBPL, and
+  forms for dot-matrix (ESC/P) and laser (PCL) printers.
 
-Each has its own printer, chosen on the companion's page, or named by the app for a job:
+It also opens the **cash drawer** plugged into the receipt printer, and tells an app **how a
+printer is**: out of paper, cover open, offline, jobs waiting.
 
-- **a printer on the computer**: any page printer (A4, A5) or a receipt printer that has a Windows
-  driver, printing through the driver like any other program;
-- **a receipt printer on the network**, for receipts: an ESC/POS printer (Epson, TVS, Xprinter and
-  most others) on its raw port, 9100, with no driver. The paper is cut after each job;
-- **a folder**: no printer, each job saved as a file (text, PDF or picture). For trying it out.
+Receipts, documents and labels each have their own printer, chosen on the companion's page, or
+named by the app for a job:
+
+- **a printer on the computer**: any page printer (A4, A5), or a receipt or label printer that has
+  a Windows driver, printing through the driver like any other program (commands go through
+  Windows' queue untouched);
+- **a receipt or label printer on the network**, on its raw port, 9100, with no driver: an ESC/POS
+  receipt printer (Epson, TVS, Xprinter and most others), with the paper cut after each job, or a
+  label printer;
+- **a folder**: no printer, each job saved as a file (text, PDF, picture, or commands). For trying
+  it out.
 
 ## Setting up a computer
 
@@ -31,7 +41,11 @@ Each has its own printer, chosen on the companion's page, or named by the app fo
    The program is not signed yet, so Windows may say it protected the computer: choose **More
    info**, then **Run anyway**.
 2. On the companion's page, choose the printer for receipts and the printer for pages (the same
-   one, unless you choose another), and print a test page on each.
+   one, unless you choose another), and print a test page on each. For a receipt printer on the
+   computer, tick **It takes ESC/POS commands**; with a cash drawer, tick **A cash drawer is
+   plugged into the receipt printer** and try **Open the cash drawer**. With a label printer,
+   choose it and its language under **Printer for labels**, and print a test label. Each printer
+   shows whether it is ready.
 3. In the web app, choose its **Connect** (or open the companion's page and add the app's address).
    The companion's page asks whether that site may print: choose **Allow**. The browser may ask
    whether the site may use devices on this computer or your network: allow it.
@@ -47,16 +61,19 @@ The same program installs without asking, from a command line or a deployment to
 (`--help` lists every option):
 
 ```powershell
-print-companion-setup.exe install --site https://app.example.com --printer "EPSON TM-T82" | Out-Host
+print-companion-setup.exe install --site https://app.example.com --printer "EPSON TM-T82" --escpos --drawer 2 | Out-Host
 print-companion-setup.exe install --site https://app.example.com --network 192.168.1.50 --columns 32 --page-printer "HP LaserJet" | Out-Host
+print-companion-setup.exe install --site https://app.example.com --label-network 192.168.1.60 --label-language zpl | Out-Host
 ```
 
 `https://*.example.com` lets every subdomain of a site print, for a computer that several of an
 app's tenants share. Uninstall with
 `"%LOCALAPPDATA%\Programs\Print Companion\print-companion.exe" uninstall --quiet`.
 The program has no console window, so `| Out-Host` is what shows what it says. For support,
-`print-companion.exe print <file>` prints a PDF, a picture or a web page as an app would, and
-`test pages` prints the test page for documents.
+`print-companion.exe print <file>` prints a PDF, a picture, a web page or a file of label commands
+(`.zpl`, `.tspl`…; `--raw escpos` for others) as an app would; `test pages` and `test labels` print
+the test page for documents and a test label; `status` (or `status labels`) says whether a printer
+is ready; and `drawer` opens the cash drawer.
 
 ## Printing from a web app
 
@@ -95,6 +112,20 @@ if (supports(found.status, 'pdf')) {
 await printHtml(reportCardHtml, { title: 'Report card', page: { size: 'A4', margins: 12, color: 'mono' } });
 ```
 
+An app that writes its own printer commands sends them as they are, and opens the cash drawer
+when a cash payment is taken:
+
+```ts
+import { getPrinterStatus, openDrawer, printRaw } from './print-companion';
+
+await printRaw('zpl', '^XA^FO40,40^A0N,40,40^FDShelf A-12^FS^XZ', { title: 'Label A-12' }); // to the label printer
+await printRaw('escpos', receiptBytes, { title: 'Receipt 42' }); // to the receipt printer
+if (found.status.printer.drawer) await openDrawer();
+
+const printer = await getPrinterStatus('receipts');
+if (printer.ready === false) showWarning(printer.message); // "TVS RP3160 is out of paper."
+```
+
 How a document looks is the app's to decide, so changing it never needs a new companion on every
 computer. `getPrinters()` lists the computer's printers, for an app that lets people pick one per
 kind of job and name it in the job's `printer`. Ask nothing of the companion
@@ -117,6 +148,9 @@ its own client.
   only ask, on that page, to be allowed; the person at the computer decides.
 - It takes only print jobs as JSON, checked against a schema ([`src/protocol.ts`](src/protocol.ts)),
   and prints one at a time. A PDF or a picture must be what it says it is.
+- Printer commands go only to a printer set up for them: ESC/POS to a receipt printer the person
+  at the computer said takes it, label languages to the label printer, never to the office printer
+  by default. The cash drawer opens only once someone at the computer has said one is plugged in.
 - A web page is laid out by Edge in a profile of its own, thrown away after, so none of the
   person's sign-ins are there. Its scripts do not run, and it may load pictures, styles and fonts
   only from the site that sent it and from `https` addresses: never files on the computer.

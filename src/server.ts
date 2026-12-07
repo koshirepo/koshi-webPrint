@@ -7,16 +7,30 @@
  * agent's own (see `settings.ts`). The agent also refuses any request addressed to another name,
  * so a site that points its own name at this computer cannot reach it either.
  */
-import { AGENT_HEADER, AGENT_NAME, FEATURES, PROTOCOL, documentJob, printJob, type AgentStatus, type PrintedDocumentJob, type PrintedJob, type PrinterList } from './protocol';
+import {
+  AGENT_HEADER,
+  AGENT_NAME,
+  FEATURES,
+  PROTOCOL,
+  documentJob,
+  printJob,
+  rawDestination,
+  rawJob,
+  type AgentStatus,
+  type PrintedDocumentJob,
+  type PrintedJob,
+  type PrintedRawJob,
+  type PrinterCondition,
+  type PrinterList,
+} from './protocol';
 import { siteAllowed } from './config';
-import { PrintError, printerFor, type Printer, type WindowsPrinter } from './printers';
+import { conditionOf } from './condition';
+import { NotSetUp, PrintError, printerFor, type Printer, type WindowsPrinter } from './printers';
 import { isSettingsPath, settingsHandler } from './settings';
 import type { AgentState } from './state';
 
 /** A document of 24 MB, in base64, and its job; enough to stop a runaway request. */
 export const MAX_BODY_BYTES = 34 * 1024 * 1024;
-
-/** On every answer, so the installer can tell the agent from another program on its port. */
 
 export interface AgentOptions {
   state: AgentState;
@@ -41,27 +55,94 @@ export function oneAtATime(): <T>(task: () => Promise<T>) => Promise<T> {
 const json = (body: unknown, status: number, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers } });
 
+export const NOT_SET_UP = {
+  escpos: 'The printer for receipts is not set up as a receipt printer that takes ESC/POS commands. On Print Companion’s page, choose the receipt printer and tick “It takes ESC/POS commands”.',
+  labels: 'No printer for labels is set up. Choose one on Print Companion’s page.',
+  drawer: 'No cash drawer is set up. On Print Companion’s page, tick “A cash drawer is plugged into the receipt printer”.',
+};
+
+/** What a site may know of the printers set up. */
+function setUp(state: AgentState): Pick<AgentStatus, 'printer' | 'pages' | 'labels'> {
+  const { printer, pages, labels } = state;
+  return {
+    printer: { kind: printer.kind, name: printer.name, escpos: printer.escpos, drawer: printer.openDrawer !== null },
+    pages: { kind: pages.kind, name: pages.name },
+    labels: labels ? { kind: labels.kind, name: labels.name, language: labels.language ?? 'zpl' } : null,
+  };
+}
+
 export function createHandler({ state, version, log = () => {}, listPrinters = async () => [], namedPrinter = (name) => printerFor({ kind: 'windows', name }) }: AgentOptions): (request: Request) => Promise<Response> {
   const { port } = state.config;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const queue = oneAtATime();
-  /** The printer a job names, or else the one set up for its kind. */
-  const printerOf = (job: { printer?: string }, setUp: Printer): Printer => (job.printer ? namedPrinter(job.printer) : setUp);
-  const print = (job: PrintedJob) => queue(() => printerOf(job, state.printer).print(job));
-  const printDocument = (job: PrintedDocumentJob, origin: string | null) => queue(() => printerOf(job, state.pages).printDocument(job, origin));
-  const settings = settingsHandler({ state, version, log, listPrinters, print, printDocument });
+  /** The printer a job is being sent to now: a printer on the network takes one connection at a time. */
+  let busy: Printer | null = null;
+  const onPrinter = <T>(printer: Printer, task: () => Promise<T>): Promise<T> =>
+    queue(async () => {
+      busy = printer;
+      try {
+        return await task();
+      } finally {
+        busy = null;
+      }
+    });
 
-  const printFor = async (job: PrintedJob | PrintedDocumentJob, origin: string, headers: Record<string, string>): Promise<Response> => {
-    const where = job.printer ?? ('document' in job ? state.pages : state.printer).name;
+  /** The printer a job names, or else the one set up for its kind. */
+  const printerOf = (job: { printer?: string }, setUpFor: Printer): Printer => (job.printer ? namedPrinter(job.printer) : setUpFor);
+  const rawPrinterOf = (job: PrintedRawJob): Printer => {
+    if (job.printer) return namedPrinter(job.printer);
+    if (rawDestination(job.raw.language) === 'labels') {
+      if (!state.labels) throw new NotSetUp(NOT_SET_UP.labels);
+      return state.labels;
+    }
+    if (!state.printer.escpos) throw new NotSetUp(NOT_SET_UP.escpos);
+    return state.printer;
+  };
+
+  const print = (job: PrintedJob) => {
+    const printer = printerOf(job, state.printer);
+    return onPrinter(printer, () => printer.print(job));
+  };
+  const printDocument = (job: PrintedDocumentJob, origin: string | null) => {
+    const printer = printerOf(job, state.pages);
+    return onPrinter(printer, () => printer.printDocument(job, origin));
+  };
+  const printRaw = (job: PrintedRawJob, printer: Printer = rawPrinterOf(job)) => onPrinter(printer, () => printer.printRaw(job));
+  const openDrawer = () => {
+    const { printer } = state;
+    if (!printer.openDrawer) throw new NotSetUp(NOT_SET_UP.drawer);
+    return onPrinter(printer, printer.openDrawer);
+  };
+  /** A printer on the network that is printing a job is not asked how it is: it would not answer until done. */
+  const checkPrinter = async (printer: Printer): Promise<PrinterCondition> => {
+    if (printer.kind === 'network' && busy?.name === printer.name) return { ...conditionOf(printer, [], null), message: `${printer.name} is printing.` };
+    return printer.condition().catch(() => conditionOf(printer, [], null, false, `${printer.name} did not say how it is.`));
+  };
+  const settings = settingsHandler({ state, version, log, listPrinters, print, printDocument, printRaw, openDrawer, conditionOf: checkPrinter });
+
+  /** Runs a job, or opens the drawer, and answers with how it went. */
+  const attempt = async (what: string, where: () => string, run: () => Promise<void>, origin: string, headers: Record<string, string>): Promise<Response> => {
     try {
-      await ('document' in job ? printDocument(job, origin) : print(job));
-      log(`printed "${job.title}"${'document' in job ? ` (${job.document.type})` : ''} on ${where} for ${origin}`);
+      await run();
+      log(`${what} on ${where()} for ${origin}`);
       return json({ ok: true }, 200, headers);
     } catch (error) {
+      if (error instanceof NotSetUp) {
+        log(`${what}: not done for ${origin}, as it is not set up`);
+        return json({ error: 'not_set_up', message: error.message }, 409, headers);
+      }
       const message = error instanceof PrintError ? error.message : 'The job could not be printed.';
-      log(`"${job.title}" did not print on ${where}: ${error instanceof Error ? error.message : String(error)}`);
+      log(`${what}: failed on ${where()}: ${error instanceof Error ? error.message : String(error)}`);
       return json({ error: 'print_failed', message }, 502, headers);
     }
+  };
+
+  const printFor = (job: PrintedJob | PrintedDocumentJob | PrintedRawJob, origin: string, headers: Record<string, string>): Promise<Response> => {
+    if ('raw' in job) {
+      return attempt(`printed "${job.title}" (${job.raw.language}, ${job.raw.bytes.length} bytes)`, () => job.printer ?? rawPrinterOf(job).name, () => printRaw(job), origin, headers);
+    }
+    if ('document' in job) return attempt(`printed "${job.title}" (${job.document.type})`, () => job.printer ?? state.pages.name, () => printDocument(job, origin), origin, headers);
+    return attempt(`printed "${job.title}"`, () => job.printer ?? state.printer.name, () => print(job), origin, headers);
   };
 
   const route = async (request: Request, url: URL): Promise<Response> => {
@@ -90,25 +171,25 @@ export function createHandler({ state, version, log = () => {}, listPrinters = a
       });
     }
     if (request.method === 'GET' && url.pathname === '/status') {
-      const status: AgentStatus = {
-        agent: AGENT_NAME,
-        version,
-        protocol: PROTOCOL,
-        features: [...FEATURES],
-        printer: { kind: state.printer.kind, name: state.printer.name },
-        pages: { kind: state.pages.kind, name: state.pages.name },
-      };
+      const status: AgentStatus = { agent: AGENT_NAME, version, protocol: PROTOCOL, features: [...FEATURES], ...setUp(state) };
       return json(status, 200, cors);
     }
     if (request.method === 'GET' && url.pathname === '/printers') {
       const printers = await listPrinters().catch(() => null);
       if (!printers) return json({ error: 'printers_unknown', message: 'Windows did not say which printers this computer has.' }, 502, cors);
-      const list: PrinterList = {
-        printers: printers.map((printer) => ({ name: printer.name, default: printer.isDefault })),
-        printer: { kind: state.printer.kind, name: state.printer.name },
-        pages: { kind: state.pages.kind, name: state.pages.name },
-      };
+      const list: PrinterList = { printers: printers.map((printer) => ({ name: printer.name, default: printer.isDefault })), ...setUp(state) };
       return json(list, 200, cors);
+    }
+    if (request.method === 'GET' && url.pathname === '/printer-status') {
+      const named = url.searchParams.get('printer')?.trim();
+      const kind = url.searchParams.get('for') ?? 'receipts';
+      if (!named && !['receipts', 'pages', 'labels'].includes(kind)) return json({ error: 'invalid_request', message: 'Ask for=receipts, pages or labels, or printer=<name>.' }, 400, cors);
+      if (!named && kind === 'labels' && !state.labels) return json({ error: 'not_set_up', message: NOT_SET_UP.labels }, 409, cors);
+      const printer = named ? namedPrinter(named.slice(0, 260)) : kind === 'pages' ? state.pages : kind === 'labels' ? state.labels! : state.printer;
+      return json(await checkPrinter(printer), 200, cors);
+    }
+    if (request.method === 'POST' && url.pathname === '/drawer') {
+      return attempt('opened the cash drawer', () => state.printer.name, openDrawer, origin!, cors);
     }
     if (request.method === 'POST' && url.pathname === '/print') {
       if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) return json({ error: 'unsupported_media_type', message: 'Send the job as JSON.' }, 415, cors);
@@ -120,8 +201,9 @@ export function createHandler({ state, version, log = () => {}, listPrinters = a
       } catch {
         return json({ error: 'invalid_job', message: 'The job is not valid JSON.' }, 400, cors);
       }
-      // A finished document, or else lines.
-      const parsed = typeof body === 'object' && body !== null && 'document' in body ? documentJob.safeParse(body) : printJob.safeParse(body);
+      // A finished document, the printer's own commands, or else lines.
+      const given = typeof body === 'object' && body !== null ? body : {};
+      const parsed = 'document' in given ? documentJob.safeParse(body) : 'raw' in given ? rawJob.safeParse(body) : printJob.safeParse(body);
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
         const where = issue?.path.length ? `${issue.path.join('.')}: ` : '';
