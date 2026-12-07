@@ -69,13 +69,31 @@ export const printerConfig = z.discriminatedUnion('kind', [
 ]);
 export type PrinterConfig = z.output<typeof printerConfig>;
 
+/** Where documents (PDFs, pictures, web pages) print: a printer Windows knows, or a folder. */
+export const pagePrinterConfig = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1).optional() }),
+  z.object({ kind: z.literal('folder'), path: z.string().trim().min(1) }),
+]);
+export type PagePrinterConfig = z.output<typeof pagePrinterConfig>;
+
 export const agentConfig = z.object({
   port: z.number().int().min(1024).max(65535).default(DEFAULT_PORT),
   sites: z.array(site).default([]),
+  /** Where jobs laid out as lines print: receipts, slips. */
   printer: printerConfig.default({ kind: 'windows' }),
+  /** Where documents print. Left out: the same printer, unless that is a receipt printer on the network. */
+  pages: pagePrinterConfig.optional(),
 });
 export type AgentConfig = z.output<typeof agentConfig>;
 export type AgentConfigInput = z.input<typeof agentConfig>;
+
+/** Where documents print, as set up or as it follows from the printer for lines. */
+export function pagePrinterOf(config: Pick<AgentConfig, 'printer' | 'pages'>): PagePrinterConfig {
+  if (config.pages) return config.pages;
+  if (config.printer.kind === 'folder') return { kind: 'folder', path: config.printer.path };
+  if (config.printer.kind === 'windows' && config.printer.name) return { kind: 'windows', name: config.printer.name };
+  return { kind: 'windows' };
+}
 
 /** Where the setup is kept unless `--config` or `PRINT_COMPANION_CONFIG` says otherwise. */
 export function defaultConfigPath(): string {

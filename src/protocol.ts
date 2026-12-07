@@ -2,9 +2,13 @@
  * What Print Companion accepts and answers: the contract with every web app that prints through it.
  * PROTOCOL.md says the same for people; `client/print-companion.ts` is a ready client for apps.
  *
- * A web app sends a document already laid out, as lines. The companion only knows how to put lines
- * on paper (a page printer, a receipt roll, a file), so how a document looks is the app's to decide,
- * and changes to it never need a new companion on every computer.
+ * A web app sends a document already laid out: as lines (a receipt, a slip), or as a finished PDF,
+ * picture or web page (a certificate, a report). The companion only puts it on paper (a page
+ * printer, a receipt roll, a file), so how a document looks is the app's to decide, and changes to
+ * it never need a new companion on every computer.
+ *
+ * `PROTOCOL` is raised only when something an older app relies on changes. What is added, such as
+ * a new kind of document, is announced in the status's `features` instead.
  */
 import { z } from 'zod';
 
@@ -47,14 +51,107 @@ export type PrintedLine = z.output<typeof printLine>;
 
 export const MAX_PRINT_COPIES = 5;
 
+const jobTitle = z.string().trim().min(1).max(100);
+const copies = z.number().int().min(1).max(MAX_PRINT_COPIES).default(1);
+/** A printer on the computer by its name, as `GET /printers` lists it. Left out: the one set up for the job. */
+const printerName = z.string().trim().min(1).max(260).optional();
+
+/** A document laid out as lines: receipts, slips, tickets. */
 export const printJob = z.object({
   /** What the job is called in the printer's queue, such as a receipt number. */
-  title: z.string().trim().min(1).max(100),
+  title: jobTitle,
   lines: z.array(printLine).min(1).max(400),
-  copies: z.number().int().min(1).max(MAX_PRINT_COPIES).default(1),
+  copies,
+  printer: printerName,
 });
 export type PrintJob = z.input<typeof printJob>;
 export type PrintedJob = z.output<typeof printJob>;
+
+/* ---------------------------------- documents ---------------------------------- */
+
+/** Paper most printers know by name, in millimetres, upright. */
+export const PAPER_SIZES = {
+  A3: { width: 297, height: 420 },
+  A4: { width: 210, height: 297 },
+  A5: { width: 148, height: 210 },
+  A6: { width: 105, height: 148 },
+  Letter: { width: 215.9, height: 279.4 },
+  Legal: { width: 215.9, height: 355.6 },
+} as const;
+export type PaperName = keyof typeof PAPER_SIZES;
+export const PAPER_NAMES = Object.keys(PAPER_SIZES) as [PaperName, ...PaperName[]];
+
+const millimetres = (min: number, max: number) => z.number().min(min).max(max);
+const margin = millimetres(0, 100);
+
+/** How a document goes on the paper. Everything may be left out. */
+export const pageOptions = z.object({
+  /** Paper by name, or its size in millimetres. Left out: the paper the printer is set up with. */
+  size: z.union([z.enum(PAPER_NAMES), z.object({ width: millimetres(20, 2000), height: millimetres(20, 2000) })]).optional(),
+  /** Left out: each page turned to suit (a wide page printed across the paper). */
+  orientation: z.enum(['portrait', 'landscape']).optional(),
+  /** Blank space at the edges, in millimetres: one for all four, or each. */
+  margins: z.union([margin, z.object({ top: margin.default(0), right: margin.default(0), bottom: margin.default(0), left: margin.default(0) })]).optional(),
+  /**
+   * `shrink`: smaller to fit the paper when it is larger (PDFs and pictures, unless told otherwise);
+   * `fit`: as large as fits; `actual`: its own size (web pages, unless told otherwise).
+   */
+  scale: z.enum(['shrink', 'fit', 'actual']).optional(),
+  /** Left out: as the printer is set up. */
+  color: z.enum(['color', 'mono']).optional(),
+  /** Left out: as the printer is set up. */
+  duplex: z.enum(['one-sided', 'long-edge', 'short-edge']).optional(),
+});
+export type PageOptions = z.input<typeof pageOptions>;
+export type PageSettings = z.output<typeof pageOptions>;
+
+/** The largest document, as sent: base64 makes 24 MB of PDF into 32. */
+export const MAX_DOCUMENT_CHARS = 32 * 1024 * 1024;
+export const MAX_HTML_CHARS = 16 * 1024 * 1024;
+
+const PNG = [0x89, 0x50, 0x4e, 0x47];
+const JPEG = [0xff, 0xd8, 0xff];
+const PDF = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+const startsWith = (bytes: Uint8Array, magic: number[]) => magic.every((byte, at) => bytes[at] === byte);
+
+/** A file as base64, plain or as a `data:` address (what `FileReader.readAsDataURL` gives). */
+const fileData = (what: string, check: (bytes: Uint8Array) => boolean) =>
+  z
+    .string()
+    .max(MAX_DOCUMENT_CHARS)
+    .transform((text, context) => {
+      const base64 = text.replace(/^data:[^,]*;base64,/, '').replace(/\s+/g, '');
+      const bytes = /^[A-Za-z0-9+/]+={0,2}$/.test(base64) ? new Uint8Array(Buffer.from(base64, 'base64')) : null;
+      if (!bytes || !check(bytes)) {
+        context.addIssue({ code: 'custom', message: `not ${what} in base64` });
+        return z.NEVER;
+      }
+      return bytes;
+    });
+
+export const printDocument = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('pdf'), data: fileData('a PDF', (bytes) => startsWith(bytes, PDF)) }),
+  /** A PNG or a JPEG. */
+  z.object({ type: z.literal('image'), data: fileData('a PNG or a JPEG', (bytes) => startsWith(bytes, PNG) || startsWith(bytes, JPEG)) }),
+  /**
+   * A web page, laid out by Microsoft Edge (or Google Chrome) as it would print from the browser.
+   * Scripts do not run; pictures, styles and fonts load from the sending site and https addresses.
+   */
+  z.object({ type: z.literal('html'), html: z.string().min(1).max(MAX_HTML_CHARS) }),
+]);
+
+/** A finished document: a PDF, a picture or a web page. Certificates, reports, letters. */
+export const documentJob = z.object({
+  title: jobTitle,
+  document: printDocument,
+  page: pageOptions.default({}),
+  copies,
+  printer: printerName,
+});
+export type DocumentJob = z.input<typeof documentJob>;
+export type PrintedDocumentJob = z.output<typeof documentJob>;
+
+/* ----------------------------------- printers ----------------------------------- */
 
 export const PRINTER_KINDS = ['windows', 'network', 'folder'] as const;
 export type PrinterKind = (typeof PRINTER_KINDS)[number];
@@ -65,12 +162,27 @@ export const PRINTER_KIND_LABELS: Record<PrinterKind, string> = {
   folder: 'Saved to a folder (no printer)',
 };
 
+/** What this companion prints, beyond the lines every version does. An app checks before it sends. */
+export const FEATURES = ['lines', 'pdf', 'image', 'html', 'printers', 'page-options'] as const;
+export type Feature = (typeof FEATURES)[number];
+
 /** What `GET /status` answers. */
 export interface AgentStatus {
   agent: typeof AGENT_NAME;
   version: string;
   protocol: number;
+  features: Feature[];
+  /** Where jobs laid out as lines print. */
   printer: { kind: PrinterKind; name: string };
+  /** Where documents print. */
+  pages: { kind: PrinterKind; name: string };
+}
+
+/** What `GET /printers` answers. */
+export interface PrinterList {
+  printers: { name: string; default: boolean }[];
+  printer: AgentStatus['printer'];
+  pages: AgentStatus['pages'];
 }
 
 /** A page to check the printer with. */

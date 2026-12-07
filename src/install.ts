@@ -9,7 +9,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { readConfig, writeConfig, type AgentConfigInput } from './config';
-import { runPowerShell } from './printers';
+import { runPowerShell } from './powershell';
 import { AGENT_HEADER } from './protocol';
 
 export const APP_NAME = 'Print Companion';

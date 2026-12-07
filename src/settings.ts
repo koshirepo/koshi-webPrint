@@ -8,8 +8,9 @@
  * `Origin`, which another site cannot change. No other site can read the page, nor show it inside
  * its own, so none can make the person click on it unawares. The page runs no script.
  */
-import { PRINTER_KIND_LABELS, printJob, testPrintJob, type PrintedJob } from './protocol';
-import { DEFAULT_COLUMNS, normalizeSite, type AgentConfig, type PrinterConfig } from './config';
+import { PRINTER_KIND_LABELS, documentJob, printJob, testPrintJob, type PrintedDocumentJob, type PrintedJob } from './protocol';
+import { DEFAULT_COLUMNS, normalizeSite, type AgentConfig, type PagePrinterConfig, type PrinterConfig } from './config';
+import { testPageHtml } from './documents';
 import { PrintError, type WindowsPrinter } from './printers';
 import type { AgentState } from './state';
 
@@ -18,8 +19,9 @@ export interface SettingsOptions {
   version: string;
   log: (message: string) => void;
   listPrinters: () => Promise<WindowsPrinter[]>;
-  /** Prints in turn with everything else the agent prints. */
+  /** Prints in turn with everything else the companion prints. */
   print: (job: PrintedJob) => Promise<void>;
+  printDocument: (job: PrintedDocumentJob, origin: string | null) => Promise<void>;
 }
 
 /** A sent form, as the request reads it. */
@@ -54,7 +56,7 @@ const escape = (text: string): string => text.replace(/[&<>"']/g, (char) => `&#$
 
 const PRINTER_CACHE_MS = 20_000;
 
-export function settingsHandler({ state, version, log, listPrinters, print }: SettingsOptions): (request: Request, url: URL) => Promise<Response> {
+export function settingsHandler({ state, version, log, listPrinters, print, printDocument }: SettingsOptions): (request: Request, url: URL) => Promise<Response> {
   // What the last change did, shown once on the page it comes back to.
   let flash: Notice | null = null;
   let printers: { at: number; list: Promise<WindowsPrinter[]> } | null = null;
@@ -102,15 +104,39 @@ export function settingsHandler({ state, version, log, listPrinters, print }: Se
       return back({ tone: 'error', text: 'That printer cannot be used. Check what was entered.' });
     }
     log(`settings: prints on ${state.printer.name}`);
-    return back({ tone: 'ok', text: `Jobs now print on ${state.printer.name}. Print a test page to check it.` });
+    return back({ tone: 'ok', text: `Receipts now print on ${state.printer.name}. Print a test page to check it.` });
   };
+
+  const changePages = (form: Form): Response => {
+    const choice = String(form.get('pages') ?? '');
+    const current = state.config.pages;
+    let pages: PagePrinterConfig | undefined;
+    if (choice === 'same') pages = undefined;
+    else if (choice === 'folder' && current?.kind === 'folder') pages = current;
+    else if (choice === 'folder' && state.config.printer.kind === 'folder') pages = { kind: 'folder', path: state.config.printer.path };
+    else pages = choice ? { kind: 'windows', name: choice } : { kind: 'windows' };
+    state.update((config) => ({ ...config, pages }));
+    log(`settings: documents print on ${state.pages.name}`);
+    return back({ tone: 'ok', text: `PDFs and other documents now print on ${state.pages.name}. Print a test page to check it.` });
+  };
+
+  const failed = (error: unknown) => back({ tone: 'error', text: error instanceof PrintError ? error.message : 'The test page could not be printed.' });
 
   const testPage = async (): Promise<Response> => {
     try {
       await print(printJob.parse(testPrintJob(new Date().toLocaleString())));
       return back({ tone: 'ok', text: `A test page went to ${state.printer.name}. If nothing came out, check that the printer is on and has paper.` });
     } catch (error) {
-      return back({ tone: 'error', text: error instanceof PrintError ? error.message : 'The test page could not be printed.' });
+      return failed(error);
+    }
+  };
+
+  const testDocument = async (): Promise<Response> => {
+    try {
+      await printDocument(documentJob.parse({ title: 'Test page', document: { type: 'html', html: testPageHtml(state.pages.name, new Date().toLocaleString()) } }), null);
+      return back({ tone: 'ok', text: `A test page went to ${state.pages.name}. If nothing came out, check that the printer is on and has paper.` });
+    } catch (error) {
+      return failed(error);
     }
   };
 
@@ -122,7 +148,7 @@ export function settingsHandler({ state, version, log, listPrinters, print }: Se
       const notice = flash;
       flash = null;
       const asked = normalizeSite(url.searchParams.get('site') ?? '');
-      const html = renderSettings({ config: state.config, printerName: state.printer.name, printers: await knownPrinters(), notice, asked, welcome: url.searchParams.has('welcome'), version });
+      const html = renderSettings({ config: state.config, printerName: state.printer.name, pagesName: state.pages.name, printers: await knownPrinters(), notice, asked, welcome: url.searchParams.has('welcome'), version });
       return new Response(html, { headers: PAGE_HEADERS });
     }
     if (request.method !== 'POST') return new Response('Method not allowed', { status: 405 });
@@ -135,6 +161,8 @@ export function settingsHandler({ state, version, log, listPrinters, print }: Se
     if (url.pathname === '/settings/sites') return changeSites(form);
     if (url.pathname === '/settings/printer') return changePrinter(form);
     if (url.pathname === '/settings/test') return testPage();
+    if (url.pathname === '/settings/pages') return changePages(form);
+    if (url.pathname === '/settings/pages/test') return testDocument();
     return new Response('Not found', { status: 404 });
   };
 }
@@ -144,6 +172,8 @@ export function settingsHandler({ state, version, log, listPrinters, print }: Se
 export interface SettingsView {
   config: AgentConfig;
   printerName: string;
+  /** Where documents print. */
+  pagesName: string;
   printers: WindowsPrinter[];
   notice: Notice | null;
   /** A site that asks to print, from `?site=`. */
@@ -198,8 +228,8 @@ function printerSection(view: SettingsView): string {
       <div class="sub"><label class="field">Folder <input type="text" name="path" value="${escape(current.path)}"></label></div>`
       : '';
   return `<section>
-  <h2>Printer</h2>
-  <p class="muted">Everything prints on <strong>${escape(view.printerName)}</strong>.</p>
+  <h2>Printer for receipts</h2>
+  <p class="muted">Receipts, slips and tickets print on <strong>${escape(view.printerName)}</strong>.</p>
   <form method="post" action="/settings/printer">
     <label class="choice"><input type="radio" name="kind" value="windows"${checked(current.kind === 'windows')}> <span><strong>A printer on this computer</strong><span class="muted">A page printer (A4, A5), or a receipt printer that has a Windows driver.</span></span></label>
     <div class="sub"><label class="field">Printer <select name="name">${options}</select></label></div>
@@ -213,6 +243,32 @@ function printerSection(view: SettingsView): string {
     <div class="actions"><button class="primary">Save printer</button></div>
   </form>
   <form method="post" action="/settings/test" class="actions"><button>Print a test page</button></form>
+</section>`;
+}
+
+function pagesSection(view: SettingsView): string {
+  const { printer, pages } = view.config;
+  const same = printer.kind !== 'network';
+  const folder = pages?.kind === 'folder' ? pages.path : printer.kind === 'folder' ? printer.path : null;
+  const current = pages === undefined && same ? 'same' : pages?.kind === 'folder' || (pages === undefined && printer.kind === 'folder') ? 'folder' : pages?.kind === 'windows' ? (pages.name ?? '') : '';
+  const standard = view.printers.find((one) => one.isDefault)?.name;
+  const names = view.printers.map((one) => one.name);
+  if (current && current !== 'same' && current !== 'folder' && !names.includes(current)) names.unshift(current);
+  const option = (value: string, label: string) => `<option value="${escape(value)}"${selected(value === current)}>${escape(label)}</option>`;
+  const options = [
+    same ? option('same', `The same printer as receipts (${view.printerName})`) : '',
+    option('', `The default printer${standard ? ` (${standard})` : ''}`),
+    ...names.map((name) => option(name, name)),
+    folder ? option('folder', `Saved to a folder: ${folder}`) : '',
+  ].join('');
+  return `<section>
+  <h2>Printer for pages</h2>
+  <p class="muted">PDFs, pictures and web pages, such as certificates, reports and letters, print on <strong>${escape(view.pagesName)}</strong>.</p>
+  <form method="post" action="/settings/pages">
+    <label class="field">Printer <select name="pages">${options}</select></label>
+    <div class="actions"><button class="primary">Save printer</button></div>
+  </form>
+  <form method="post" action="/settings/pages/test" class="actions"><button>Print a test page</button></form>
 </section>`;
 }
 
@@ -256,6 +312,7 @@ export function renderSettings(view: SettingsView): string {
 <header><h1>Print Companion</h1><p class="muted">Prints from web apps on this computer, with no print dialog. Version ${escape(view.version)}, running.</p></header>
 ${welcome}${notice}${ask}
 ${printerSection(view)}
+${pagesSection(view)}
 ${sitesSection(view)}
 <footer class="muted">To remove it, open Windows Settings, then Apps, and uninstall Print Companion.</footer>
 </main></body>

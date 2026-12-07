@@ -3,15 +3,16 @@
  * with no print dialog. The packaged program is its own installer: opened, it installs itself for
  * the Windows user, or opens its settings once installed. See README.md.
  */
-import { appendFileSync, existsSync, renameSync, statSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from 'node:fs';
+import { basename, dirname, extname, join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { printJob, testPrintJob } from './protocol';
+import { documentJob, printJob, testPrintJob, type DocumentJob } from './protocol';
 import manifest from '../package.json' with { type: 'json' };
-import { ConfigError, defaultConfigPath, normalizeSite, readConfig, writeConfig, type AgentConfig, type AgentConfigInput, type PrinterConfig } from './config';
+import { ConfigError, defaultConfigPath, normalizeSite, pagePrinterOf, readConfig, writeConfig, type AgentConfig, type AgentConfigInput, type PagePrinterConfig, type PrinterConfig } from './config';
+import { testPageHtml } from './documents';
 import { ensureRunning, install, InstallError, installPlaces, message, openInBrowser, samePath, settingsUrl, uninstall } from './install';
-import { PrintError, printerFor, windowsPrinters } from './printers';
-import { createHandler } from './server';
+import { PrintError, pagePrinterFor, printerFor, windowsPrinters } from './printers';
+import { createHandler, MAX_BODY_BYTES } from './server';
 import { fileState } from './state';
 
 const VERSION: string = manifest.version;
@@ -38,9 +39,15 @@ settings page once installed. Commands, for support and for installing on many c
       --columns <n>             Characters across a network receipt printer: 48 for 80 mm, 32 for 58 mm
       --no-cut                  The network receipt printer has no cutter
       --folder <path>           No printer: save each job as a text file
+      --page-printer "<name>"   Print documents (PDFs, pictures, web pages) on another printer
+      --page-default-printer    Print documents on this computer's default printer
+      --page-folder <path>      Save documents in a folder, as PDFs and pictures
+      --page-same               Print documents on the printer above (unless it is on the network)
       --port <n>                Listen on another port than 17777
   ${self} printers        List the printers on this computer
-  ${self} test            Print a test page
+  ${self} test [pages]    Print a test page: for receipts, or for documents
+  ${self} print <file> [--printer "<name>"]
+                          Print a PDF, a PNG or JPEG picture, or a web page (.html) as a document
 
   --config <file>  Use another setup file than ${defaultConfigPath()}
 
@@ -75,7 +82,10 @@ function logger(file: string): (text: string) => void {
 
 function describe(config: AgentConfig): string {
   const sites = config.sites.length > 0 ? config.sites.join(', ') : 'no site yet';
-  return `Prints on ${printerFor(config.printer).name} for ${sites}, at ${settingsUrl(config.port).replace('/settings', '')}`;
+  const receipts = printerFor(config.printer).name;
+  const pages = pagePrinterFor(pagePrinterOf(config)).name;
+  const where = pages === receipts ? `on ${receipts}` : `receipts on ${receipts} and documents on ${pages}`;
+  return `Prints ${where} for ${sites}, at ${settingsUrl(config.port).replace('/settings', '')}`;
 }
 
 function run(configPath: string): void {
@@ -83,7 +93,7 @@ function run(configPath: string): void {
   const log = logger(join(dirname(configPath), 'print-companion.log'));
   const fetch = createHandler({ state: fileState(configPath, config), version: VERSION, log, listPrinters: windowsPrinters });
   try {
-    Bun.serve({ hostname: '127.0.0.1', port: config.port, maxRequestBodySize: 1024 * 1024, fetch });
+    Bun.serve({ hostname: '127.0.0.1', port: config.port, maxRequestBodySize: MAX_BODY_BYTES + 1024 * 1024, fetch });
   } catch (error) {
     log(`Could not listen on port ${config.port}: Print Companion is probably running already. (${error instanceof Error ? error.message : String(error)})`);
     process.exit(1);
@@ -110,6 +120,17 @@ function printerFromOptions(values: Values, current: PrinterConfig): PrinterConf
   return current;
 }
 
+/** Where documents print, as the command line asks, or as set up already. Undefined: the printer for lines. */
+function pagesFromOptions(values: Values, current: PagePrinterConfig | undefined): PagePrinterConfig | undefined {
+  const chosen = ['page-printer', 'page-default-printer', 'page-folder', 'page-same'].filter((name) => values[name] !== undefined && values[name] !== false);
+  if (chosen.length > 1) fail('Choose one of --page-printer, --page-default-printer, --page-folder and --page-same.');
+  if (values['page-printer']) return { kind: 'windows', name: String(values['page-printer']) };
+  if (values['page-default-printer']) return { kind: 'windows' };
+  if (values['page-folder']) return { kind: 'folder', path: String(values['page-folder']) };
+  if (values['page-same']) return undefined;
+  return current;
+}
+
 /** The setup the command line asks for, on top of the one saved. */
 function setupFromOptions(configPath: string, values: Values): AgentConfigInput {
   const current = readConfig(configPath);
@@ -119,10 +140,11 @@ function setupFromOptions(configPath: string, values: Values): AgentConfigInput 
     port: values.port === undefined ? current.port : Number(values.port),
     sites: given.length > 0 ? [...new Set([...current.sites, ...sites])] : current.sites,
     printer: printerFromOptions(values, current.printer),
+    pages: pagesFromOptions(values, current.pages),
   };
 }
 
-const SETUP_FLAGS = ['site', 'printer', 'default-printer', 'network', 'columns', 'no-cut', 'folder', 'port'];
+const SETUP_FLAGS = ['site', 'printer', 'default-printer', 'network', 'columns', 'no-cut', 'folder', 'page-printer', 'page-default-printer', 'page-folder', 'page-same', 'port'];
 const hasSetupFlags = (values: Values) => SETUP_FLAGS.some((flag) => values[flag] !== undefined);
 
 function setup(configPath: string, values: Values): void {
@@ -142,11 +164,39 @@ async function listPrinters(): Promise<void> {
   console.log('\n* the default printer. Choose one with: setup --printer "<name>"');
 }
 
-async function testPage(configPath: string): Promise<void> {
-  const printer = printerFor(readConfig(configPath).printer);
-  console.log(`Printing a test page on ${printer.name}…`);
-  await printer.print(printJob.parse(testPrintJob(new Date().toLocaleString())));
+async function testPage(configPath: string, what: string | undefined): Promise<void> {
+  const config = readConfig(configPath);
+  if (what === 'pages') {
+    const printer = pagePrinterFor(pagePrinterOf(config));
+    console.log(`Printing a test page for documents on ${printer.name}…`);
+    await printer.printDocument(documentJob.parse({ title: 'Test page', document: { type: 'html', html: testPageHtml(printer.name, new Date().toLocaleString()) } }), null);
+  } else {
+    if (what !== undefined) fail(`"test" prints a test page for receipts, or with "pages", for documents: not "${what}".`);
+    const printer = printerFor(config.printer);
+    console.log(`Printing a test page on ${printer.name}…`);
+    await printer.print(printJob.parse(testPrintJob(new Date().toLocaleString())));
+  }
   console.log('Sent. If nothing came out, check the printer, and the name in "printers".');
+}
+
+/** Prints a file as a document, on the printer for documents or the one named. */
+async function printFile(configPath: string, file: string | undefined, printerName: string | undefined): Promise<void> {
+  if (!file) fail('Say which file to print: print <file>');
+  const type = ({ '.pdf': 'pdf', '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.html': 'html', '.htm': 'html' } as const)[extname(file).toLowerCase()];
+  if (!type) fail('Print Companion prints PDFs, PNG and JPEG pictures, and web pages (.html).');
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(file);
+  } catch {
+    fail(`${file} could not be read.`);
+  }
+  const document: DocumentJob['document'] = type === 'html' ? { type, html: bytes.toString('utf8') } : { type, data: bytes.toString('base64') };
+  const parsed = documentJob.safeParse({ title: basename(file).slice(0, 100), document, printer: printerName });
+  if (!parsed.success) fail(`${file} cannot be printed: ${parsed.error.issues[0]?.message ?? 'it is not what its name says'}.`);
+  const printer = printerName ? printerFor({ kind: 'windows', name: printerName }) : pagePrinterFor(pagePrinterOf(readConfig(configPath)));
+  console.log(`Printing ${basename(file)} on ${printer.name}…`);
+  await printer.printDocument(parsed.data, null);
+  console.log('Sent.');
 }
 
 /** Opened with no command: install, or update, or open the settings once installed. */
@@ -159,7 +209,7 @@ async function open(configPath: string, customConfig: boolean): Promise<void> {
   }
   const question = existsSync(places.exe)
     ? `Update Print Companion on this computer to version ${VERSION}?`
-    : `Install Print Companion for ${process.env.USERNAME ?? 'you'}?\n\nIt lets the web apps you allow print on this computer's printer at once, with no print dialog: a receipt the moment a payment is taken, for instance. It starts when you sign in to Windows, and can be removed from Settings > Apps.`;
+    : `Install Print Companion for ${process.env.USERNAME ?? 'you'}?\n\nIt lets the web apps you allow print on this computer's printers at once, with no print dialog: a receipt the moment a payment is taken, or a certificate. It starts when you sign in to Windows, and can be removed from Settings > Apps.`;
   if (!(await message(question, 'question'))) return;
   await install({ places, configPath, customConfig, version: VERSION });
   await openInBrowser(settingsUrl(port, '?welcome'));
@@ -178,6 +228,10 @@ async function main(): Promise<void> {
       columns: { type: 'string' },
       'no-cut': { type: 'boolean' },
       folder: { type: 'string' },
+      'page-printer': { type: 'string' },
+      'page-default-printer': { type: 'boolean' },
+      'page-folder': { type: 'string' },
+      'page-same': { type: 'boolean' },
       port: { type: 'string' },
       quiet: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
@@ -211,7 +265,9 @@ async function main(): Promise<void> {
     case 'printers':
       return listPrinters();
     case 'test':
-      return testPage(configPath);
+      return testPage(configPath, positionals[1]);
+    case 'print':
+      return printFile(configPath, positionals[1], values.printer);
     case 'help':
       return void console.log(HELP);
     default:

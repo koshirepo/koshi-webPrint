@@ -1,14 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import type { PrintedJob } from '../src/protocol';
+import type { PrintedDocumentJob, PrintedJob } from '../src/protocol';
 import { agentConfig, type AgentConfigInput } from '../src/config';
-import { PrintError, printerFor, type Printer } from '../src/printers';
+import { PrintError, pagePrinterFor, printerFor, type Printer } from '../src/printers';
 import { createHandler } from '../src/server';
 import { agentState } from '../src/state';
 
 const HOME = 'http://127.0.0.1:17777';
 
-function agent(initial: AgentConfigInput = {}, print?: Printer['print']) {
+/** Printers that keep what they are sent, and never print: this computer's default printer may be a real one. */
+function agent(initial: AgentConfigInput = {}, print?: Printer['print'], printDocument?: Printer['printDocument']) {
   const printed: PrintedJob[] = [];
+  const documents: PrintedDocumentJob[] = [];
   const saved: unknown[] = [];
   const state = agentState(
     agentConfig.parse(initial),
@@ -22,10 +24,23 @@ function agent(initial: AgentConfigInput = {}, print?: Printer['print']) {
         if (print) await print(job);
         printed.push(job);
       },
+      printDocument: async () => {
+        throw new Error('not the printer for documents');
+      },
+    }),
+    (config) => ({
+      ...pagePrinterFor(config),
+      print: async () => {
+        throw new Error('not the printer for lines');
+      },
+      printDocument: async (job) => {
+        if (printDocument) await printDocument(job, null);
+        documents.push(job);
+      },
     }),
   );
   const handle = createHandler({ state, version: '0.2.0', listPrinters: async () => [{ name: 'EPSON L130 Series', isDefault: true }, { name: 'TVS RP3160', isDefault: false }] });
-  return { handle, state, printed, saved };
+  return { handle, state, printed, documents, saved };
 }
 
 const get = (path: string) => new Request(`${HOME}${path}`, { headers: { host: '127.0.0.1:17777' } });
@@ -120,6 +135,44 @@ describe('the settings page', () => {
     expect(state.config.printer).toEqual({ kind: 'network', host: '192.168.1.50', port: 9101, columns: 32, cut: false });
     expect(await submit(handle, '/settings/printer', { kind: 'network', host: 'not an address!' })).toContain('address on the network');
     expect(state.config.printer.kind).toBe('network');
+  });
+
+  test('documents print on the same printer, unless another is chosen for them', async () => {
+    const { handle, state } = agent({ printer: { kind: 'windows', name: 'TVS RP3160' } });
+    const page = await (await handle(get('/settings'))).text();
+    expect(page).toContain('Printer for pages');
+    expect(page).toContain('<option value="same" selected>The same printer as receipts (TVS RP3160)</option>');
+    expect(state.pages.name).toBe('TVS RP3160');
+
+    expect(await submit(handle, '/settings/pages', { pages: 'EPSON L130 Series' })).toContain('now print on EPSON L130 Series');
+    expect(state.config.pages).toEqual({ kind: 'windows', name: 'EPSON L130 Series' });
+    expect(state.pages.name).toBe('EPSON L130 Series');
+    expect(state.printer.name).toBe('TVS RP3160');
+
+    await submit(handle, '/settings/pages', { pages: '' });
+    expect(state.config.pages).toEqual({ kind: 'windows' });
+    await submit(handle, '/settings/pages', { pages: 'same' });
+    expect(state.config.pages).toBeUndefined();
+    expect(state.pages.name).toBe('TVS RP3160');
+  });
+
+  test('a receipt printer on the network sends documents to a printer on the computer', async () => {
+    const { handle, state } = agent({ printer: { kind: 'network', host: '192.168.1.50' } });
+    expect(state.pages.name).toBe('Default printer');
+    const page = await (await handle(get('/settings'))).text();
+    expect(page).not.toContain('value="same"');
+    expect(page).toContain('<option value="" selected>The default printer (EPSON L130 Series)</option>');
+  });
+
+  test('a test page for documents goes to the printer for pages', async () => {
+    const working = agent();
+    expect(await submit(working.handle, '/settings/pages/test', {})).toContain('A test page went to Default printer');
+    expect(working.documents[0]?.document.type).toBe('html');
+    expect(working.printed).toHaveLength(0);
+    const missing = agent({}, undefined, async () => {
+      throw new PrintError('Printing a web page needs Microsoft Edge or Google Chrome on this computer.');
+    });
+    expect(await submit(missing.handle, '/settings/pages/test', {})).toContain('needs Microsoft Edge');
   });
 
   test('a test page goes to the printer, and a problem with it is shown', async () => {

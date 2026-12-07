@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { PrintedJob } from '../src/protocol';
+import type { PrintedDocumentJob, PrintedJob } from '../src/protocol';
 import { agentConfig } from '../src/config';
 import { PrintError, type Printer } from '../src/printers';
 import { createHandler, oneAtATime } from '../src/server';
@@ -8,19 +8,25 @@ import { agentState } from '../src/state';
 const SITE = 'https://greenwood.example.com';
 const config = agentConfig.parse({ sites: [SITE] });
 
-function agent(print: Printer['print'] = async () => {}) {
-  const printed: PrintedJob[] = [];
-  const printer: Printer = {
+/** A companion whose printers keep what they are sent: the counter's, the office's, and any a job names. */
+function agent(print: Printer['print'] = async () => {}, printDocument: Printer['printDocument'] = async () => {}) {
+  const printed: (PrintedJob & { on: string })[] = [];
+  const documents: { job: PrintedDocumentJob; origin: string | null; on: string }[] = [];
+  const printer = (name: string): Printer => ({
     kind: 'windows',
-    name: 'Counter printer',
+    name,
     print: async (job) => {
       await print(job);
-      printed.push(job);
+      printed.push({ ...job, on: name });
     },
-  };
-  const state = agentState(config, undefined, () => printer);
-  const handle = createHandler({ state, version: '9.9.9' });
-  return { handle, printed, state };
+    printDocument: async (job, origin) => {
+      await printDocument(job, origin);
+      documents.push({ job, origin, on: name });
+    },
+  });
+  const state = agentState(config, undefined, () => printer('Counter printer'), () => printer('Office printer'));
+  const handle = createHandler({ state, version: '9.9.9', namedPrinter: printer, listPrinters: async () => [{ name: 'Counter printer', isDefault: true }, { name: 'Office printer', isDefault: false }] });
+  return { handle, printed, documents, state };
 }
 
 const request = (path: string, init: RequestInit & { origin?: string | null; host?: string } = {}) => {
@@ -40,7 +46,14 @@ describe('who may use the agent', () => {
     const response = await agent().handle(request('/status'));
     expect(response.status).toBe(200);
     expect(response.headers.get('access-control-allow-origin')).toBe(SITE);
-    expect(await response.json()).toEqual({ agent: 'print-companion', version: '9.9.9', protocol: 1, printer: { kind: 'windows', name: 'Counter printer' } });
+    expect(await response.json()).toEqual({
+      agent: 'print-companion',
+      version: '9.9.9',
+      protocol: 1,
+      features: ['lines', 'pdf', 'image', 'html', 'printers', 'page-options'],
+      printer: { kind: 'windows', name: 'Counter printer' },
+      pages: { kind: 'windows', name: 'Office printer' },
+    });
   });
 
   test('another site is refused, and told nothing it could read', async () => {
@@ -96,13 +109,97 @@ describe('who may use the agent', () => {
   });
 });
 
+const PDF = Buffer.from('%PDF-1.7\n%fake\n').toString('base64');
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString('base64');
+
+describe('documents', () => {
+  test('a PDF prints on the printer for pages, with what the job says about the page', async () => {
+    const { handle, documents, printed } = agent();
+    const response = await handle(post({ title: 'Certificate', document: { type: 'pdf', data: PDF }, page: { size: 'A4', orientation: 'landscape', margins: 10, color: 'mono' }, copies: 2 }));
+    expect(response.status).toBe(200);
+    expect(printed).toHaveLength(0);
+    const [sent] = documents;
+    expect(sent!.on).toBe('Office printer');
+    expect(sent!.origin).toBe(SITE);
+    expect(sent!.job.copies).toBe(2);
+    expect(sent!.job.page).toEqual({ size: 'A4', orientation: 'landscape', margins: 10, color: 'mono' });
+    expect(sent!.job.document.type).toBe('pdf');
+    expect(Buffer.from((sent!.job.document as { data: Uint8Array }).data).toString()).toStartWith('%PDF-');
+  });
+
+  test('a picture may come as a data address, and a web page as it is', async () => {
+    const { handle, documents } = agent();
+    expect((await handle(post({ title: 'Logo', document: { type: 'image', data: `data:image/png;base64,${PNG}` } }))).status).toBe(200);
+    expect((await handle(post({ title: 'Letter', document: { type: 'html', html: '<p>Dear parent</p>' }, printer: 'Counter printer' }))).status).toBe(200);
+    expect(documents.map((one) => [one.job.document.type, one.on])).toEqual([
+      ['image', 'Office printer'],
+      ['html', 'Counter printer'],
+    ]);
+  });
+
+  test('a document that is not what it says is refused before anything prints', async () => {
+    const { handle, documents } = agent();
+    for (const document of [
+      { type: 'pdf', data: PNG },
+      { type: 'image', data: PDF },
+      { type: 'pdf', data: 'not base64 at all!' },
+      { type: 'word', data: PDF },
+      { type: 'html', html: '' },
+    ]) {
+      expect((await handle(post({ title: 'x', document }))).status).toBe(422);
+    }
+    expect((await handle(post({ title: 'x', document: { type: 'pdf', data: PDF }, page: { size: 'B9' } }))).status).toBe(422);
+    expect((await handle(post({ title: 'x', document: { type: 'pdf', data: PDF }, page: { margins: 500 } }))).status).toBe(422);
+    expect(documents).toHaveLength(0);
+  });
+
+  test('a large document is taken, and one past the limit is not', async () => {
+    const { handle, documents } = agent();
+    const big = Buffer.alloc(5 * 1024 * 1024, 0x20);
+    big.write('%PDF-');
+    expect((await handle(post({ title: 'Report', document: { type: 'pdf', data: big.toString('base64') } }))).status).toBe(200);
+    expect((await handle(post(`{"title":"x","document":{"type":"pdf","data":"${'A'.repeat(35 * 1024 * 1024)}"}}`))).status).toBe(413);
+    expect(documents).toHaveLength(1);
+  });
+
+  test('a printer problem with a document comes back in words', async () => {
+    const { handle } = agent(undefined, async () => {
+      throw new PrintError('Office printer has no A3 paper.');
+    });
+    const response = await handle(post({ title: 'Poster', document: { type: 'pdf', data: PDF }, page: { size: 'A3' } }));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'print_failed', message: 'Office printer has no A3 paper.' });
+  });
+
+  test('a site that may print reads which printers there are, and another site does not', async () => {
+    const { handle } = agent();
+    const response = await handle(request('/printers'));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      printers: [
+        { name: 'Counter printer', default: true },
+        { name: 'Office printer', default: false },
+      ],
+      printer: { kind: 'windows', name: 'Counter printer' },
+      pages: { kind: 'windows', name: 'Office printer' },
+    });
+    expect((await handle(request('/printers', { origin: 'https://evil.example.net' }))).status).toBe(403);
+  });
+});
+
 describe('printing', () => {
   test('a job is checked and printed', async () => {
     const { handle, printed } = agent();
     const response = await handle(post(job));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(printed).toEqual([{ title: 'Receipt RCT-1', copies: 1, lines: [{ kind: 'text', text: 'Hello', align: 'left', bold: false, large: false }] }]);
+    expect(printed).toEqual([{ title: 'Receipt RCT-1', copies: 1, lines: [{ kind: 'text', text: 'Hello', align: 'left', bold: false, large: false }], on: 'Counter printer' }]);
+  });
+
+  test('a job may name the printer it goes to', async () => {
+    const { handle, printed } = agent();
+    expect((await handle(post({ ...job, printer: 'Office printer' }))).status).toBe(200);
+    expect(printed[0]!.on).toBe('Office printer');
   });
 
   test('only JSON is taken, so a page cannot post a form at it', async () => {
@@ -111,11 +208,13 @@ describe('printing', () => {
     expect(printed).toHaveLength(0);
   });
 
-  test('a job the agent does not understand is refused', async () => {
+  test('a job the companion does not understand is refused, saying what is wrong', async () => {
     const { handle, printed } = agent();
     expect((await handle(post('{ nope'))).status).toBe(400);
     expect((await handle(post({ title: 'x', lines: [{ kind: 'barcode' }] }))).status).toBe(422);
-    expect((await handle(post({ title: 'x', lines: [] }))).status).toBe(422);
+    const empty = await handle(post({ title: 'x', lines: [] }));
+    expect(empty.status).toBe(422);
+    expect(((await empty.json()) as { message: string }).message).toContain('(lines: ');
     expect(printed).toHaveLength(0);
   });
 
