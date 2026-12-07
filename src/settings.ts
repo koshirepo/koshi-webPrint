@@ -11,9 +11,11 @@
 import { LABEL_LANGUAGES, LANGUAGE_NAMES, PRINTER_KIND_LABELS, documentJob, printJob, testPrintJob, type LabelLanguage, type PrintedDocumentJob, type PrintedJob, type PrintedRawJob, type PrinterCondition } from './protocol';
 import { DEFAULT_COLUMNS, normalizeSite, type AgentConfig, type DrawerConfig, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
 import { testPageHtml } from './documents';
-import { PrintError, type Printer, type WindowsPrinter } from './printers';
+import { PrintError, type Printer, type SystemPrinter } from './printers';
 import { testLabelJob } from './raw';
 import type { AgentState } from './state';
+import { removalHint } from './install';
+import { LOCAL_KIND, OS_NAME, PLATFORM } from './platform';
 import logo from '../assets/logo.svg' with { type: 'text' };
 
 /** The logo as the browser's tab shows it. */
@@ -23,7 +25,7 @@ export interface SettingsOptions {
   state: AgentState;
   version: string;
   log: (message: string) => void;
-  listPrinters: () => Promise<WindowsPrinter[]>;
+  listPrinters: () => Promise<SystemPrinter[]>;
   /** Prints in turn with everything else Koshi webPrint prints. */
   print: (job: PrintedJob) => Promise<void>;
   printDocument: (job: PrintedDocumentJob, origin: string | null) => Promise<void>;
@@ -80,7 +82,7 @@ const drawerOf = (form: Form): DrawerConfig | undefined => (form.has('drawer') ?
 export function settingsHandler({ state, version, log, listPrinters, print, printDocument, printRaw, openDrawer, conditionOf }: SettingsOptions): (request: Request, url: URL) => Promise<Response> {
   // What the last change did, shown once on the page it comes back to.
   let flash: Notice | null = null;
-  let printers: { at: number; list: Promise<WindowsPrinter[]> } | null = null;
+  let printers: { at: number; list: Promise<SystemPrinter[]> } | null = null;
   const knownPrinters = () => {
     if (!printers || Date.now() - printers.at > PRINTER_CACHE_MS) printers = { at: Date.now(), list: listPrinters().catch(() => []) };
     return printers.list;
@@ -109,9 +111,11 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
     const kind = form.get('kind');
     const drawer = drawerOf(form);
     let printer: PrinterConfig;
-    if (kind === 'windows') {
+    if (kind === 'windows' || kind === 'cups') {
       const name = String(form.get('name') ?? '').trim();
-      printer = { kind: 'windows', ...(name ? { name } : {}), ...(form.has('escpos') ? { escpos: true } : {}), ...(drawer ? { drawer } : {}) };
+      // Through CUPS, receipts go to an ESC/POS printer as ESC/POS, so the paper's width counts.
+      const columns = LOCAL_KIND === 'cups' && form.has('escpos') && Number(form.get('local-columns')) === 32 ? { columns: 32 } : {};
+      printer = { kind: LOCAL_KIND, ...(name ? { name } : {}), ...(form.has('escpos') ? { escpos: true } : {}), ...columns, ...(drawer ? { drawer } : {}) };
     } else if (kind === 'network') {
       const address = networkAddress(String(form.get('host') ?? ''));
       if (!address) return back({ tone: 'error', text: 'Give the receipt printer’s address on the network, such as 192.168.1.50, as printed on its settings slip.' });
@@ -135,10 +139,10 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
     const language: LabelLanguage = (LABEL_LANGUAGES as readonly string[]).includes(asked) ? (asked as LabelLanguage) : 'zpl';
     let labels: LabelPrinterConfig | undefined;
     if (kind === 'none') labels = undefined;
-    else if (kind === 'windows') {
+    else if (kind === 'windows' || kind === 'cups') {
       const name = String(form.get('name') ?? '').trim();
       if (!name) return back({ tone: 'error', text: 'Choose the label printer from the list.' });
-      labels = { kind: 'windows', name, language };
+      labels = { kind: LOCAL_KIND, name, language };
     } else if (kind === 'network') {
       const address = networkAddress(String(form.get('host') ?? ''));
       if (!address) return back({ tone: 'error', text: 'Give the label printer’s address on the network, such as 192.168.1.60, as printed on its settings label.' });
@@ -165,7 +169,7 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
     if (choice === 'same') pages = undefined;
     else if (choice === 'folder' && current?.kind === 'folder') pages = current;
     else if (choice === 'folder' && state.config.printer.kind === 'folder') pages = { kind: 'folder', path: state.config.printer.path };
-    else pages = choice ? { kind: 'windows', name: choice } : { kind: 'windows' };
+    else pages = choice ? { kind: LOCAL_KIND, name: choice } : { kind: LOCAL_KIND };
     state.update((config) => ({ ...config, pages }));
     log(`settings: documents print on ${state.pages.name}`);
     return back({ tone: 'ok', text: `PDFs and other documents now print on ${state.pages.name}. Print a test page to check it.` });
@@ -284,7 +288,7 @@ export interface SettingsView {
   labelsName: string | null;
   /** How each printer is, where it said in time. */
   conditions: { printer: PrinterCondition | null; pages: PrinterCondition | null; labels: PrinterCondition | null };
-  printers: WindowsPrinter[];
+  printers: SystemPrinter[];
   notice: Notice | null;
   /** A site that asks to print, from `?site=`. */
   asked: string | null;
@@ -338,11 +342,12 @@ function conditionLine(condition: PrinterCondition | null): string {
 
 function printerSection(view: SettingsView): string {
   const current = view.config.printer;
-  const windowsName = current.kind === 'windows' ? (current.name ?? '') : '';
+  const local = current.kind === 'windows' || current.kind === 'cups' ? current : null;
+  const windowsName = local?.name ?? '';
   const network = current.kind === 'network' ? current : null;
   const standard = view.printers.find((printer) => printer.isDefault)?.name;
   const names = view.printers.map((printer) => printer.name);
-  // A printer chosen earlier stays in the list, even while Windows does not show it.
+  // A printer chosen earlier stays in the list, even while the computer does not list it.
   if (windowsName && !names.includes(windowsName)) names.unshift(windowsName);
   const options = [`<option value=""${selected(!windowsName)}>The default printer${standard ? ` (${escape(standard)})` : ''}</option>`, ...names.map((name) => `<option${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
   const folder =
@@ -356,10 +361,11 @@ function printerSection(view: SettingsView): string {
   <p class="muted">Receipts, slips and tickets print on <strong>${escape(view.printerName)}</strong>.</p>
   ${conditionLine(view.conditions.printer)}
   <form method="post" action="/settings/printer">
-    <label class="choice"><input type="radio" name="kind" value="windows"${checked(current.kind === 'windows')}> <span><strong>A printer on this computer</strong><span class="muted">A page printer (A4, A5), or a receipt printer that has a Windows driver.</span></span></label>
+    <label class="choice"><input type="radio" name="kind" value="${LOCAL_KIND}"${checked(local !== null)}> <span><strong>A printer on this computer</strong><span class="muted">${PLATFORM === 'windows' ? 'A page printer (A4, A5), or a receipt printer that has a Windows driver.' : `A page printer (A4, A5), or a receipt printer, as set up in ${OS_NAME}’s printer settings.`}</span></span></label>
     <div class="sub">
       <label class="field">Printer <select name="name">${options}</select></label>
-      <label class="choice"><input type="checkbox" name="escpos"${checked(current.kind === 'windows' && Boolean(current.escpos))}> <span>It takes ESC/POS commands<span class="muted">Tick this for a receipt printer (Epson, TVS, Xprinter and most others), so apps that send their own receipt commands can print on it. Never for a page printer.</span></span></label>
+      <label class="choice"><input type="checkbox" name="escpos"${checked(Boolean(local?.escpos))}> <span>It takes ESC/POS commands<span class="muted">Tick this for a receipt printer (Epson, TVS, Xprinter and most others), so apps that send their own receipt commands can print on it. Never for a page printer.</span></span></label>
+      ${PLATFORM === 'windows' ? '' : `<label class="field">Its paper <select name="local-columns"><option value="48"${selected(local?.columns !== 32)}>80 mm</option><option value="32"${selected(local?.columns === 32)}>58 mm</option></select></label>`}
     </div>
     <label class="choice"><input type="radio" name="kind" value="network"${checked(current.kind === 'network')}> <span><strong>A receipt printer on the network</strong><span class="muted">An ESC/POS receipt printer (Epson, TVS, Xprinter and most others) with its own address.</span></span></label>
     <div class="sub">
@@ -383,7 +389,7 @@ function printerSection(view: SettingsView): string {
 
 function labelsSection(view: SettingsView): string {
   const current = view.config.labels;
-  const windowsName = current?.kind === 'windows' ? current.name : '';
+  const windowsName = current?.kind === 'windows' || current?.kind === 'cups' ? current.name : '';
   const network = current?.kind === 'network' ? current : null;
   const names = view.printers.map((printer) => printer.name);
   if (windowsName && !names.includes(windowsName)) names.unshift(windowsName);
@@ -400,7 +406,7 @@ function labelsSection(view: SettingsView): string {
   ${conditionLine(view.conditions.labels)}
   <form method="post" action="/settings/labels">
     <label class="choice"><input type="radio" name="kind" value="none"${checked(!current)}> <span><strong>None</strong></span></label>
-    <label class="choice"><input type="radio" name="kind" value="windows"${checked(current?.kind === 'windows')}> <span><strong>A printer on this computer</strong><span class="muted">A label printer installed in Windows with its maker’s driver.</span></span></label>
+    <label class="choice"><input type="radio" name="kind" value="${LOCAL_KIND}"${checked(Boolean(windowsName))}> <span><strong>A printer on this computer</strong><span class="muted">${PLATFORM === 'windows' ? 'A label printer installed in Windows with its maker’s driver.' : `A label printer set up in ${OS_NAME}’s printer settings, with its maker’s driver or none.`}</span></span></label>
     <div class="sub"><label class="field">Printer <select name="name">${options}</select></label></div>
     <label class="choice"><input type="radio" name="kind" value="network"${checked(current?.kind === 'network')}> <span><strong>A label printer on the network</strong><span class="muted">One with its own address, which takes commands on port 9100.</span></span></label>
     <div class="sub"><label class="field">Address <input type="text" name="host" placeholder="192.168.1.60" value="${escape(network ? `${network.host}${network.port === 9100 ? '' : `:${network.port}`}` : '')}"></label></div>
@@ -416,7 +422,7 @@ function pagesSection(view: SettingsView): string {
   const { printer, pages } = view.config;
   const same = printer.kind !== 'network';
   const folder = pages?.kind === 'folder' ? pages.path : printer.kind === 'folder' ? printer.path : null;
-  const current = pages === undefined && same ? 'same' : pages?.kind === 'folder' || (pages === undefined && printer.kind === 'folder') ? 'folder' : pages?.kind === 'windows' ? (pages.name ?? '') : '';
+  const current = pages === undefined && same ? 'same' : pages?.kind === 'folder' || (pages === undefined && printer.kind === 'folder') ? 'folder' : pages?.kind === 'windows' || pages?.kind === 'cups' ? (pages.name ?? '') : '';
   const standard = view.printers.find((one) => one.isDefault)?.name;
   const names = view.printers.map((one) => one.name);
   if (current && current !== 'same' && current !== 'folder' && !names.includes(current)) names.unshift(current);
@@ -469,7 +475,7 @@ export function renderSettings(view: SettingsView): string {
         ? `<div class="note ok" role="status">${escape(view.asked)} may print on this computer already.</div>`
         : '';
   const welcome = view.welcome
-    ? '<div class="note ok" role="status">Koshi webPrint is installed. It runs in the background and starts when you sign in to Windows. Choose the printer below, then connect the web apps that print through it.</div>'
+    ? '<div class="note ok" role="status">Koshi webPrint is installed. It runs in the background and starts when you sign in to ${OS_NAME}. Choose the printer below, then connect the web apps that print through it.</div>'
     : '';
   const notice = view.notice ? `<div class="note ${view.notice.tone}" role="${view.notice.tone === 'error' ? 'alert' : 'status'}">${escape(view.notice.text)}</div>` : '';
   return `<!doctype html>
@@ -482,7 +488,7 @@ ${printerSection(view)}
 ${pagesSection(view)}
 ${labelsSection(view)}
 ${sitesSection(view)}
-<footer class="muted">To remove it, open Windows Settings, then Apps, and uninstall Koshi webPrint.</footer>
+<footer class="muted">${PLATFORM === 'windows' ? 'To remove it, open Windows Settings, then Apps, and uninstall Koshi webPrint.' : escape(removalHint())}</footer>
 </main></body>
 </html>`;
 }

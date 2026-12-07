@@ -7,6 +7,11 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
 import { LABEL_LANGUAGES } from './protocol';
+import { LOCAL_KIND, PLATFORM, type Platform } from './platform';
+
+/** A printer this computer knows: `windows` on Windows, `cups` on macOS and Linux. */
+const localKind = z.enum(['windows', 'cups']);
+export const isLocal = (kind: string): kind is 'windows' | 'cups' => kind === 'windows' || kind === 'cups';
 
 export const DEFAULT_PORT = 17777;
 /** Characters across an 80 mm roll in the printer's normal font. A 58 mm roll takes 32. */
@@ -63,11 +68,18 @@ const rawPort = z.number().int().min(1).max(65535).default(9100);
 
 export const printerConfig = z.discriminatedUnion('kind', [
   /**
-   * A printer Windows knows, drawn through its driver: page printers and receipt printers with a
-   * driver. No name: the default printer. `escpos`: it is a receipt printer that takes ESC/POS
-   * commands, which apps may then send it (one with a cash drawer takes them anyway).
+   * A printer this computer knows, printed on through its driver: page printers and receipt
+   * printers with a driver. No name: the default printer. `escpos`: it is a receipt printer that
+   * takes ESC/POS commands, which apps may then send it (one with a cash drawer takes them anyway).
+   * Through CUPS, jobs laid out as lines then print on it as ESC/POS too, `columns` across.
    */
-  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1).optional(), escpos: z.boolean().optional(), drawer: drawerConfig.optional() }),
+  z.object({
+    kind: localKind,
+    name: z.string().trim().min(1).optional(),
+    escpos: z.boolean().optional(),
+    columns: z.number().int().min(24).max(80).optional(),
+    drawer: drawerConfig.optional(),
+  }),
   /** A receipt printer on the network that takes ESC/POS on a raw port. */
   z.object({
     kind: z.literal('network'),
@@ -83,22 +95,22 @@ export const printerConfig = z.discriminatedUnion('kind', [
 export type PrinterConfig = z.output<typeof printerConfig>;
 
 /** Whether the printer for receipts takes ESC/POS commands. A folder keeps them as files. */
-export const takesEscpos = (config: PrinterConfig): boolean => config.kind !== 'windows' || Boolean(config.escpos || config.drawer);
+export const takesEscpos = (config: PrinterConfig): boolean => (config.kind === 'windows' || config.kind === 'cups' ? Boolean(config.escpos || config.drawer) : true);
 
 /**
  * A label printer, which prints the commands apps send it in its language (Zebra's ZPL, TSC's
- * TSPL): one Windows knows, by its name; one on the network, on its raw port; or a folder.
+ * TSPL): one this computer knows, by its name; one on the network, on its raw port; or a folder.
  */
 export const labelPrinterConfig = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1), language: z.enum(LABEL_LANGUAGES).default('zpl') }),
+  z.object({ kind: localKind, name: z.string().trim().min(1), language: z.enum(LABEL_LANGUAGES).default('zpl') }),
   z.object({ kind: z.literal('network'), host, port: rawPort, language: z.enum(LABEL_LANGUAGES).default('zpl') }),
   z.object({ kind: z.literal('folder'), path: z.string().trim().min(1), language: z.enum(LABEL_LANGUAGES).default('zpl') }),
 ]);
 export type LabelPrinterConfig = z.output<typeof labelPrinterConfig>;
 
-/** Where documents (PDFs, pictures, web pages) print: a printer Windows knows, or a folder. */
+/** Where documents (PDFs, pictures, web pages) print: a printer this computer knows, or a folder. */
 export const pagePrinterConfig = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('windows'), name: z.string().trim().min(1).optional() }),
+  z.object({ kind: localKind, name: z.string().trim().min(1).optional() }),
   z.object({ kind: z.literal('folder'), path: z.string().trim().min(1) }),
 ]);
 export type PagePrinterConfig = z.output<typeof pagePrinterConfig>;
@@ -107,7 +119,7 @@ export const agentConfig = z.object({
   port: z.number().int().min(1024).max(65535).default(DEFAULT_PORT),
   sites: z.array(site).default([]),
   /** Where jobs laid out as lines print: receipts, slips. */
-  printer: printerConfig.default({ kind: 'windows' }),
+  printer: printerConfig.default({ kind: LOCAL_KIND }),
   /** Where documents print. Left out: the same printer, unless that is a receipt printer on the network. */
   pages: pagePrinterConfig.optional(),
   /** Where label printers' commands print. Left out: none is set up. */
@@ -120,20 +132,29 @@ export type AgentConfigInput = z.input<typeof agentConfig>;
 export function pagePrinterOf(config: Pick<AgentConfig, 'printer' | 'pages'>): PagePrinterConfig {
   if (config.pages) return config.pages;
   if (config.printer.kind === 'folder') return { kind: 'folder', path: config.printer.path };
-  if (config.printer.kind === 'windows' && config.printer.name) return { kind: 'windows', name: config.printer.name };
-  return { kind: 'windows' };
+  if ((config.printer.kind === 'windows' || config.printer.kind === 'cups') && config.printer.name) return { kind: LOCAL_KIND, name: config.printer.name };
+  return { kind: LOCAL_KIND };
 }
 
 /** Where the setup is kept unless `--config` or `KOSHI_WEBPRINT_CONFIG` says otherwise. */
-export function defaultConfigPath(): string {
-  const base = process.env.LOCALAPPDATA;
-  return base ? join(base, 'Koshi webPrint', 'koshi-webprint.json') : join(homedir(), '.koshi-webprint', 'koshi-webprint.json');
+export function defaultConfigPath(env: Record<string, string | undefined> = process.env, platform: Platform = PLATFORM): string {
+  return join(appFolder('Koshi webPrint', 'koshi-webprint', env, platform), 'koshi-webprint.json');
 }
 
-/** Where the setup was kept before 0.6.0, when the app was called Print Companion. */
+/**
+ * The user's own folder for the app: in their local app data on Windows, in Application Support
+ * on macOS, among their settings (`~/.config`) on Linux.
+ */
+export function appFolder(app: string, slug: string, env: Record<string, string | undefined> = process.env, platform: Platform = PLATFORM): string {
+  const home = env.HOME || homedir();
+  if (platform === 'windows') return env.LOCALAPPDATA ? join(env.LOCALAPPDATA, app) : join(home, `.${slug}`);
+  if (platform === 'macos') return join(home, 'Library', 'Application Support', app);
+  return join(env.XDG_CONFIG_HOME || join(home, '.config'), slug);
+}
+
+/** Where the setup was kept before 0.6.0, when the app was called Print Companion (on Windows alone). */
 export function oldConfigPath(): string {
-  const base = process.env.LOCALAPPDATA;
-  return base ? join(base, 'Print Companion', 'print-companion.json') : join(homedir(), '.print-companion', 'print-companion.json');
+  return join(appFolder('Print Companion', 'print-companion'), 'print-companion.json');
 }
 
 export class ConfigError extends Error {}

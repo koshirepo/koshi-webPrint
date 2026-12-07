@@ -236,11 +236,13 @@ export type PrintedRawJob = z.output<typeof rawJob>;
 
 /* ----------------------------------- printers ----------------------------------- */
 
-export const PRINTER_KINDS = ['windows', 'network', 'folder'] as const;
+/** `windows` and `cups`: a printer the computer knows, on Windows, and on macOS or Linux. */
+export const PRINTER_KINDS = ['windows', 'cups', 'network', 'folder'] as const;
 export type PrinterKind = (typeof PRINTER_KINDS)[number];
 
 export const PRINTER_KIND_LABELS: Record<PrinterKind, string> = {
   windows: 'Printer on this computer',
+  cups: 'Printer on this computer',
   network: 'Receipt printer on the network',
   folder: 'Saved to a folder (no printer)',
 };
@@ -288,7 +290,7 @@ export interface PrinterCondition {
   /** Whether it can print now, as far as it tells; null when it does not say. */
   ready: boolean | null;
   problems: PrinterProblem[];
-  /** Jobs waiting in Windows' queue for it; null for a printer without one (on the network, a folder). */
+  /** Jobs waiting in the computer's print queue for it; null for a printer without one (on the network, a folder). */
   jobs: number | null;
   /** In words, for the person at the computer. */
   message: string;

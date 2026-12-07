@@ -2,10 +2,10 @@
  * A ready client for web apps that print through Koshi webPrint. One file with no dependencies:
  * copy it into the app, or import it from this repository.
  *
- *   import { check, connectUrl, DOWNLOAD_URL, openDrawer, print, printPdf, printRaw } from './koshi-webprint';
+ *   import { check, connectUrl, DOWNLOAD_URL, downloadUrl, openDrawer, print, printPdf, printRaw } from './koshi-webprint';
  *
  *   const found = await check();
- *   if (found.state === 'not-installed') window.open(DOWNLOAD_URL);   // then the person runs it
+ *   if (found.state === 'not-installed') window.open(downloadUrl() ?? DOWNLOAD_URL);   // then the person runs it
  *   if (found.state === 'not-connected') window.open(connectUrl());   // the person allows this site
  *   if (found.state === 'ready') {
  *     await print({ title: 'Receipt 42', lines: [{ kind: 'text', text: 'Hello' }] });
@@ -25,8 +25,37 @@
 export const PROTOCOL = 1;
 /** Where Koshi webPrint listens unless it was set up otherwise. */
 export const DEFAULT_PORT = 17777;
+const RELEASES = 'https://github.com/koshirepo/koshi-webprint/releases/latest/download';
 /** The installer for Windows, always the latest release. */
-export const DOWNLOAD_URL = 'https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-setup.exe';
+export const DOWNLOAD_URL = `${RELEASES}/koshi-webprint-setup.exe`;
+/** The latest release for each kind of computer. One download serves Macs with Apple silicon and with Intel. */
+export const DOWNLOAD_URLS = {
+  windows: DOWNLOAD_URL,
+  macos: `${RELEASES}/koshi-webprint-macos.zip`,
+  linux: `${RELEASES}/koshi-webprint-linux-x64.tar.gz`,
+  'linux-arm64': `${RELEASES}/koshi-webprint-linux-arm64.tar.gz`,
+} as const;
+
+interface BrowserInfo {
+  userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
+  userAgentData?: { platform?: string };
+}
+
+/**
+ * The download for the computer this page runs on, as far as its browser tells (Windows when it
+ * does not). Null on a phone or a tablet, and on a Chromebook: Koshi webPrint does not run there.
+ */
+export function downloadUrl(browser: BrowserInfo | undefined = typeof navigator === 'undefined' ? undefined : (navigator as BrowserInfo)): string | null {
+  const agent = browser?.userAgent ?? '';
+  const platform = (browser?.userAgentData?.platform || browser?.platform || '').toLowerCase();
+  // An iPad asks for pages as a Mac does, but it is touched.
+  if (/iphone|ipad|ipod|android|cros/i.test(agent) || platform === 'chrome os' || (platform.includes('mac') && (browser?.maxTouchPoints ?? 0) > 1)) return null;
+  if (platform.includes('mac') || /mac os x/i.test(agent)) return DOWNLOAD_URLS.macos;
+  if (platform.includes('linux') || /linux|x11/i.test(agent)) return /aarch64|arm64|armv8/i.test(`${platform} ${agent}`) ? DOWNLOAD_URLS['linux-arm64'] : DOWNLOAD_URLS.linux;
+  return DOWNLOAD_URLS.windows;
+}
 
 export type PrintAlign = 'left' | 'center' | 'right';
 
@@ -105,7 +134,8 @@ export interface RawJob {
   printer?: string;
 }
 
-export type PrinterKind = 'windows' | 'network' | 'folder';
+/** `windows` and `cups`: a printer the computer knows, on Windows, and on macOS or Linux. */
+export type PrinterKind = 'windows' | 'cups' | 'network' | 'folder';
 
 /** What a version can do. One older than documents has `lines` alone, or no list at all. */
 export type Feature = 'lines' | 'pdf' | 'image' | 'html' | 'printers' | 'page-options' | 'raw' | 'drawer' | 'printer-status';
@@ -156,7 +186,7 @@ export type WebPrintCheck =
   | { state: 'ready'; status: WebPrintStatus }
   /** Running, but this site is not allowed yet (or it is too old to answer): send the person to `connectUrl()`. */
   | { state: 'not-connected' }
-  /** Not running: not installed, or not started. Offer `DOWNLOAD_URL`. */
+  /** Not running: not installed, or not started. Offer `downloadUrl()` (or `DOWNLOAD_URL`). */
   | { state: 'not-installed' };
 
 export interface WebPrintOptions {

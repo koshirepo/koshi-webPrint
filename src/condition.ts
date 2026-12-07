@@ -8,6 +8,7 @@
  */
 import { connect } from 'node:net';
 import { PRINTER_WARNINGS, type LabelLanguage, type PrinterCondition, type PrinterKind, type PrinterProblem } from './protocol';
+import { PLATFORM } from './platform';
 import { runPowerShell } from './powershell';
 import { rawScriptFile } from './raw';
 
@@ -16,7 +17,7 @@ type Subject = PrinterCondition['printer'];
 const WORDS: Record<PrinterProblem, string> = {
   'not-found': 'is not on this computer',
   offline: 'is offline: check that it is switched on and connected',
-  paused: 'is paused in Windows',
+  paused: PLATFORM === 'windows' ? 'is paused in Windows' : 'is paused in the printer settings',
   'paper-out': 'is out of paper',
   'paper-jam': 'has a paper jam',
   'cover-open': 'has its cover open',

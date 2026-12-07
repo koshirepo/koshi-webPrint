@@ -1,6 +1,6 @@
 {
   "name": "koshi-webprint",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "description": "Koshi webPrint: a small program on a computer that lets the web apps allowed on it print at once on its printer, with no print dialog.",

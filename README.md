@@ -1,9 +1,9 @@
 # Koshi webPrint
 
-A small Windows program that lets a web app print straight away, with no print dialog. The app
-hands a document to Koshi webPrint on the same computer, and it prints at once on the printer
-chosen there. Any web app can use it, installed or not as a PWA, once the person at the computer
-has allowed its site.
+A small program for Windows, macOS and Linux that lets a web app print straight away, with no
+print dialog. The app hands a document to Koshi webPrint on the same computer, and it prints at
+once on the printer chosen there. Any web app can use it, installed or not as a PWA, once the
+person at the computer has allowed its site.
 
 It prints:
 
@@ -11,8 +11,8 @@ It prints:
   amount, a rule), laid out for the printer: a receipt roll or a page;
 - **PDFs, pictures (PNG, JPEG) and web pages**: certificates, report cards, letters, with the
   paper size, orientation, margins, scaling, colour and two-sided printing the app asks for. A web
-  page is laid out by Microsoft Edge, which every Windows computer has, as it would print from the
-  browser;
+  page is laid out by Microsoft Edge, which every Windows computer has (on macOS and Linux, by
+  Chrome, Edge, Chromium or Brave, whichever is there), as it would print from the browser;
 - **the printer's own commands**, sent as they are: receipts an app lays out itself in ESC/POS,
   labels in ZPL (Zebra), TSPL (TSC and most low-cost label printers), EPL, CPCL, DPL or SBPL, and
   forms for dot-matrix (ESC/P) and laser (PCL) printers.
@@ -23,37 +23,73 @@ printer is**: out of paper, cover open, offline, jobs waiting.
 Receipts, documents and labels each have their own printer, chosen on Koshi webPrint's page, or
 named by the app for a job:
 
-- **a printer on the computer**: any page printer (A4, A5), or a receipt or label printer that has
-  a Windows driver, printing through the driver like any other program (commands go through
-  Windows' queue untouched);
+- **a printer on the computer**: any page printer (A4, A5), or a receipt or label printer set up
+  on the computer (with its driver on Windows; a CUPS queue on macOS and Linux), printing through
+  it like any other program. Commands go through the print queue untouched;
 - **a receipt or label printer on the network**, on its raw port, 9100, with no driver: an ESC/POS
   receipt printer (Epson, TVS, Xprinter and most others), with the paper cut after each job, or a
   label printer;
 - **a folder**: no printer, each job saved as a file (text, PDF, picture, or commands). For trying
   it out.
 
+It runs on:
+
+| | Download | Needs |
+| --- | --- | --- |
+| Windows | [`koshi-webprint-setup.exe`](https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-setup.exe) | Windows 10 or 11 |
+| macOS | [`koshi-webprint-macos.zip`](https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-macos.zip) | macOS 13 Ventura or later, Apple silicon or Intel |
+| Linux (Intel, AMD) | [`koshi-webprint-linux-x64.tar.gz`](https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-linux-x64.tar.gz) | CUPS, as Ubuntu, Debian, Fedora, Mint and most desktops have |
+| Linux (ARM) | [`koshi-webprint-linux-arm64.tar.gz`](https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-linux-arm64.tar.gz) | CUPS, on a 64-bit system (Raspberry Pi OS 64-bit, among others) |
+
+Not on phones and tablets: iPhone, iPad and Android let no program run in the background for a
+browser to reach. On those, a web app prints with the browser's own dialog (AirPrint on an iPhone
+or iPad), or straight to a network printer through the printer maker's own web SDK.
+
 ## Setting up a computer
 
-1. Download [`koshi-webprint-setup.exe`](https://github.com/koshirepo/koshi-webprint/releases/latest/download/koshi-webprint-setup.exe)
-   (a web app that uses Koshi webPrint usually offers it), open it, and choose **Yes**. It installs
-   for this Windows user, with no administrator: in the Start menu, in Settings > Apps (to
-   uninstall it), and starting at every sign-in. Its settings page opens.
-   The program is not signed yet, so Windows may say it protected the computer: choose **More
-   info**, then **Run anyway**.
+1. Download Koshi webPrint for the computer (a web app that uses it usually offers the right one)
+   and install it:
+   - **Windows**: open `koshi-webprint-setup.exe` and choose **Yes**. It installs for this Windows
+     user, with no administrator: in the Start menu, in Settings > Apps (to uninstall it), and
+     starting at every sign-in. The program is not signed yet, so Windows may say it protected the
+     computer: choose **More info**, then **Run anyway**.
+   - **macOS**: open `koshi-webprint-macos.zip`, then open **Koshi webPrint**. The app is not
+     signed by Apple yet, so the first time macOS refuses to open it: open **System Settings >
+     Privacy & Security**, choose **Open Anyway** beside Koshi webPrint, and open it again. Choose
+     **Yes**: it installs for this Mac user, with no administrator, in **Applications** in your
+     home folder, starting at every sign-in. The downloaded app can then be thrown away.
+   - **Linux**: unpack it and run it, in a terminal:
+     ```sh
+     tar -xzf koshi-webprint-linux-x64.tar.gz
+     ./koshi-webprint/koshi-webprint
+     ```
+     Choose **Yes**: it installs for this user, with no administrator (in `~/.local/share`), in the
+     applications menu, starting at every sign-in. The unpacked folder can then be deleted.
+     Without CUPS, install it first (`sudo apt install cups` on Ubuntu and Debian).
+
+   Its settings page opens.
 2. On Koshi webPrint's page, choose the printer for receipts and the printer for pages (the same
    one, unless you choose another), and print a test page on each. For a receipt printer on the
-   computer, tick **It takes ESC/POS commands**; with a cash drawer, tick **A cash drawer is
-   plugged into the receipt printer** and try **Open the cash drawer**. With a label printer,
+   computer, tick **It takes ESC/POS commands** (on macOS and Linux, its queue must be a raw one,
+   with no driver, and its paper width chosen beside it); with a cash drawer, tick **A cash drawer
+   is plugged into the receipt printer** and try **Open the cash drawer**. With a label printer,
    choose it and its language under **Printer for labels**, and print a test label. Each printer
    shows whether it is ready.
 3. In the web app, choose its **Connect** (or open Koshi webPrint's page and add the app's address).
    Koshi webPrint's page asks whether that site may print: choose **Allow**. The browser may ask
    whether the site may use devices on this computer or your network: allow it.
 
-Koshi webPrint's page is always at `http://127.0.0.1:17777` on that computer, and in the Start menu
-as **Koshi webPrint**: the printers, the sites that may print, and test pages. Its setup is kept in
-`%LOCALAPPDATA%\Koshi webPrint\koshi-webprint.json`, with a log of what was printed and refused in
-`koshi-webprint.log` beside it.
+Koshi webPrint's page is always at `http://127.0.0.1:17777` on that computer, and in the Start menu,
+Applications or the applications menu as **Koshi webPrint**: the printers, the sites that may
+print, and test pages. Its setup is kept in `koshi-webprint.json`, with a log of what was printed
+and refused in `koshi-webprint.log` beside it:
+
+- Windows: `%LOCALAPPDATA%\Koshi webPrint\`
+- macOS: `~/Library/Application Support/Koshi webPrint/`
+- Linux: `~/.config/koshi-webprint/`
+
+On macOS, web apps have been tried in Chrome and Edge. Safari has not been tried yet, and may
+refuse to let a secure (`https`) page reach the computer; use Chrome or Edge if it does.
 
 ### Installing on many computers
 
@@ -66,14 +102,26 @@ koshi-webprint-setup.exe install --site https://app.example.com --network 192.16
 koshi-webprint-setup.exe install --site https://app.example.com --label-network 192.168.1.60 --label-language zpl | Out-Host
 ```
 
+On macOS and Linux, the same with the program in the download
+(`"Koshi webPrint.app/Contents/MacOS/koshi-webprint"`, or `./koshi-webprint/koshi-webprint`), and
+a printer's name as `lpstat -e` gives it:
+
+```sh
+./koshi-webprint/koshi-webprint install --site https://app.example.com --printer TM-T82 --escpos --columns 48 --drawer 2
+```
+
 `https://*.example.com` lets every subdomain of a site print, for a computer that several of an
-app's tenants share. Uninstall with
-`"%LOCALAPPDATA%\Programs\Koshi webPrint\koshi-webprint.exe" uninstall --quiet`.
-The program has no console window, so `| Out-Host` is what shows what it says. For support,
-`koshi-webprint.exe print <file>` prints a PDF, a picture, a web page or a file of label commands
-(`.zpl`, `.tspl`…; `--raw escpos` for others) as an app would; `test pages` and `test labels` print
-the test page for documents and a test label; `status` (or `status labels`) says whether a printer
-is ready; and `drawer` opens the cash drawer.
+app's tenants share. Uninstall with `uninstall --quiet`, run on the installed program:
+
+- Windows: `"%LOCALAPPDATA%\Programs\Koshi webPrint\koshi-webprint.exe" uninstall --quiet`
+- macOS: `"$HOME/Library/Application Support/Koshi webPrint/koshi-webprint" uninstall --quiet`
+- Linux: `~/.local/share/koshi-webprint/koshi-webprint uninstall --quiet`
+
+On Windows the program has no console window, so `| Out-Host` is what shows what it says. For
+support, `print <file>` prints a PDF, a picture, a web page or a file of label commands (`.zpl`,
+`.tspl`…; `--raw escpos` for others) as an app would; `test pages` and `test labels` print the test
+page for documents and a test label; `status` (or `status labels`) says whether a printer is ready;
+and `drawer` opens the cash drawer.
 
 ## Printing from a web app
 
@@ -81,10 +129,13 @@ is ready; and `drawer` opens the cash drawer.
 dependencies. Copy it into the app.
 
 ```ts
-import { check, connectUrl, DOWNLOAD_URL, print } from './koshi-webprint';
+import { check, connectUrl, downloadUrl, print } from './koshi-webprint';
 
 const found = await check();
-if (found.state === 'not-installed') window.open(DOWNLOAD_URL); // offer the installer
+if (found.state === 'not-installed') {
+  const download = downloadUrl(); // the one for this computer, or null on a phone or tablet
+  if (download) window.open(download);
+}
 if (found.state === 'not-connected') window.open(connectUrl()); // the person allows this site
 if (found.state === 'ready') {
   await print({
@@ -151,7 +202,7 @@ its own client.
 - Printer commands go only to a printer set up for them: ESC/POS to a receipt printer the person
   at the computer said takes it, label languages to the label printer, never to the office printer
   by default. The cash drawer opens only once someone at the computer has said one is plugged in.
-- A web page is laid out by Edge in a profile of its own, thrown away after, so none of the
+- A web page is laid out by the browser in a profile of its own, thrown away after, so none of the
   person's sign-ins are there. Its scripts do not run, and it may load pictures, styles and fonts
   only from the site that sent it and from `https` addresses: never files on the computer.
 
@@ -165,22 +216,32 @@ bun test
 bun run package
 ```
 
-`bun run package` writes `dist/koshi-webprint-setup.exe`: Koshi webPrint and its installer in one
-program, with its icon and no console window. The logo is `assets/logo.svg`; after changing it,
-`bun scripts/icons.ts` draws the icon's PNGs from it with Microsoft Edge. At over 80 MB the
-program is kept out of git, and offered as a GitHub release instead. With the GitHub CLI signed in:
+`bun run package` builds for every system at once, from any one of them, in `dist/`:
+
+- `koshi-webprint-setup.exe`: Koshi webPrint and its installer in one program, with its icon and
+  no console window;
+- `koshi-webprint-macos.zip`: an app holding the program for Apple silicon and for Intel, which
+  runs the one for the Mac it is on;
+- `koshi-webprint-linux-x64.tar.gz` and `koshi-webprint-linux-arm64.tar.gz`: the program in a
+  folder.
+
+`bun run package windows` (or `macos`, or `linux`) builds just one.
+[`test/linux/test.sh`](test/linux/test.sh) tries the Linux program against a real CUPS in Docker
+(its first lines say how). The logo is
+`assets/logo.svg`; after changing it, `bun scripts/icons.ts` draws the icon's PNGs from it with
+Microsoft Edge. The programs are offered as a GitHub release. With the GitHub CLI signed in:
 
 ```powershell
 bun run release
 ```
 
-It creates the release `v<version>` from `package.json` (or replaces its file, for a version already
-released), so raise the version first. The address apps link to, `releases/latest/download/…`,
-always gives the newest.
+It creates the release `v<version>` from `package.json`, with all four files (or replaces them, for
+a version already released), so raise the version first. The addresses apps link to,
+`releases/latest/download/…`, always give the newest.
 
 To try it from the source, saving jobs to a folder rather than printing.
-`KOSHI_WEBPRINT_SANDBOX=<folder>` makes `install` and `uninstall` use that folder and a registry
-key of their own instead of the real places:
+`KOSHI_WEBPRINT_SANDBOX=<folder>` makes `install` and `uninstall` use that folder instead of the
+real places (and, on Windows, a registry key of their own; on macOS, no LaunchAgent is loaded):
 
 ```powershell
 bun src/main.ts setup --config .\dev-agent.json --site http://localhost:5173 --folder .\receipts

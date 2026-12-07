@@ -72,9 +72,11 @@ and fails when none is: offer the installer in the second case, the page above i
 - `pages` is where documents print.
 - `labels` is where label printers' commands print, with the printer's `language`; `null` when no
   label printer is set up.
-- Each `kind` is `windows` (a printer on the computer), `network` (a receipt or label printer on
-  the network, on its raw port) or `folder` (no printer: jobs are saved as files). `name` is how
-  Koshi webPrint's page names it.
+- Each `kind` is `windows` (a printer on a Windows computer), `cups` (a printer on a Mac or a Linux
+  computer, a CUPS queue), `network` (a receipt or label printer on the network, on its raw port)
+  or `folder` (no printer: jobs are saved as files). `name` is how Koshi webPrint's page names it.
+  Treat `windows` and `cups` alike: both are a printer on the computer, and a job names one by its
+  `name` alone.
 
 Every answer also carries `X-Koshi-WebPrint: <version>`.
 
@@ -118,14 +120,15 @@ the printer set up for that; `?printer=<name>` about a printer on the computer b
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
 | `ready`    | `true`: nothing it knows of stops it printing. `false`: something in `problems` does. `null`: it does not say.   |
 | `problems` | Any of `not-found`, `offline`, `paused`, `paper-out`, `paper-jam`, `cover-open`, `ribbon-out`, `ink-out`, `output-full`, `error`, and the warnings `paper-low` and `ink-low`, which do not stop it yet. |
-| `jobs`     | Jobs waiting in Windows' queue for it; `null` for a printer without one (on the network, a folder).             |
+| `jobs`     | Jobs waiting in the computer's print queue for it; `null` for a printer without one (on the network, a folder). |
 | `message`  | In words, for the person at the computer: show it as it is.                                                     |
 
 What a printer tells depends on the printer:
 
-- **A printer on the computer** is described by Windows' queue, which knows what its driver and
-  port tell it: much for most office printers, often only "offline" (and sometimes not even that)
-  for a receipt printer.
+- **A printer on the computer** is described by the computer's print queue (Windows', or CUPS on
+  macOS and Linux), which knows what its driver and port tell it: much for most office printers,
+  often only "offline" (and sometimes not even that) for a receipt printer. A queue stopped in
+  CUPS is `paused`.
 - **A receipt printer on the network** is asked itself, with ESC/POS's real-time status commands
   (`DLE EOT`), which most answer even when stopped: cover open, out of paper, paper running low.
   One that does not answer is `ready: null`; one that cannot be reached is `offline`.
@@ -150,7 +153,7 @@ the printer could not be reached. A printer cannot tell whether the drawer reall
 
 Send the job as JSON (`Content-Type: application/json`, at most 34 MB). Koshi webPrint prints jobs
 one at a time, in the order they arrive, and answers once the job is printed (or handed to
-Windows' queue), so allow a minute or more before giving up on an answer, and several for a long
+the computer's print queue), so allow a minute or more before giving up on an answer, and several for a long
 document.
 
 A job is laid out as lines (it has `lines`), a finished document (it has `document`), or the
@@ -188,9 +191,10 @@ Lines:
 | `rule` |                                                                                            | A line across the paper.                                                                         |
 | `gap`  |                                                                                            | Some space.                                                                                      |
 
-Koshi webPrint lays the lines out for its printer: drawn through the Windows driver for a printer
-on the computer, as ESC/POS commands for a network receipt printer (with a cut after each copy),
-or as plain text in a folder.
+Koshi webPrint lays the lines out for its printer: drawn through the driver for a printer on the
+computer (on macOS and Linux, as a PDF the size of its paper), as ESC/POS commands for a network
+receipt printer (with a cut after each copy) or for a printer on a Mac or Linux computer said to
+take ESC/POS, or as plain text in a folder.
 
 ### Documents
 
@@ -223,8 +227,8 @@ printer), or in a folder as PDFs and pictures.
 | `image` | `data` | A PNG or a JPEG picture, the same way.                                                                           |
 | `html`  | `html` | A web page, laid out as the browser prints it, `@page` rules included. Up to 16 MB of text.                      |
 
-A web page is laid out by Microsoft Edge (or Google Chrome) on the computer, in a profile of its
-own that is thrown away after. Its scripts do not run. Pictures, styles and fonts load only from
+A web page is laid out by Microsoft Edge, Google Chrome, Chromium or Brave on the computer
+(Windows always has Edge; a Mac or Linux computer needs one of them), in a profile of its own that is thrown away after. Its scripts do not run. Pictures, styles and fonts load only from
 the site that sent it, from `https` addresses and from `data:` addresses, never from files on the
 computer; relative addresses are read from the site that sent it (a `<base>` in the page says
 otherwise). Backgrounds print, as on screen.
@@ -242,7 +246,8 @@ otherwise). Backgrounds print, as on screen.
 
 A web page is laid out on the paper `size` names, turned by `orientation`, and these overrule its
 own `@page` size; with neither, its own `@page` size decides, or else the printer's paper. PDF
-pages and pictures are drawn by Windows at up to 600 dots per inch, the printer's own resolution.
+pages and pictures are drawn by Windows at up to 600 dots per inch, the printer's own resolution;
+on macOS and Linux, CUPS draws them for the printer itself.
 
 ### Printer commands
 
@@ -285,7 +290,8 @@ Koshi webPrint does not read the commands: sent to a printer that speaks another
 print as stray letters, or nothing. A printer on the computer gets them through Windows' queue as
 `RAW`; one whose driver is of the newer kind (a version 4 driver, such as Microsoft Print to PDF's)
 would drop them, so the job is refused (`502`) and the message says to install the maker's driver
-or Generic / Text Only. A printer on the network gets them on its raw port (9100 unless set up
+or Generic / Text Only. On macOS and Linux they go to the CUPS queue as `raw`, so the queue should
+be a raw one (no driver), as receipt and label printers usually are. A printer on the network gets them on its raw port (9100 unless set up
 otherwise). A folder keeps them as a file (`.bin` for ESC/POS, `.zpl`, `.tspl` and so on).
 
 When the printer a job needs is not set up (no label printer, or a receipt printer not said to take

@@ -1,7 +1,7 @@
 /**
  * Koshi webPrint: runs on a computer so the web apps allowed on it print at once on its printer,
  * with no print dialog. The packaged program is its own installer: opened, it installs itself for
- * the Windows user, or opens its settings once installed. See README.md.
+ * the person signed in, or opens its settings once installed. On Windows, macOS and Linux. See README.md.
  */
 import { appendFileSync, existsSync, readFileSync, renameSync, statSync } from 'node:fs';
 import { basename, dirname, extname, join } from 'node:path';
@@ -10,9 +10,10 @@ import { LABEL_LANGUAGES, LANGUAGE_NAMES, RAW_LANGUAGES, documentJob, printJob, 
 import manifest from '../package.json' with { type: 'json' };
 import { ConfigError, defaultConfigPath, normalizeSite, pagePrinterOf, readConfig, writeConfig, type AgentConfig, type AgentConfigInput, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
 import { testPageHtml } from './documents';
-import { ensureRunning, formerInstall, install, InstallError, installPlaces, message, openInBrowser, samePath, settingsUrl, uninstall } from './install';
-import { PrintError, labelPrinterFor, pagePrinterFor, printerFor, windowsPrinters, type Printer } from './printers';
+import { ensureRunning, formerInstall, install, InstallError, installPlaces, message, openInBrowser, removalHint, samePath, settingsUrl, uninstall } from './install';
+import { PrintError, labelPrinterFor, pagePrinterFor, printerFor, systemPrinters, type Printer } from './printers';
 import { testLabelJob } from './raw';
+import { LOCAL_KIND, OS_NAME, PLATFORM } from './platform';
 import { createHandler, MAX_BODY_BYTES } from './server';
 import { fileState } from './state';
 
@@ -23,13 +24,13 @@ const self = packaged ? basename(process.execPath) : 'bun src/main.ts';
 
 const HELP = `Koshi webPrint ${VERSION}: prints from web apps on this computer, with no print dialog.
 
-Opened with no command, the packaged program installs itself for this Windows user, or opens its
+Opened with no command, the packaged program installs itself for this ${OS_NAME} user, or opens its
 settings page once installed. Commands, for support and for installing on many computers:
 
-  ${self} run             Run Koshi webPrint (Windows does this at sign-in)
+  ${self} run             Run Koshi webPrint (done at every sign-in once installed)
   ${self} settings        Open the settings page
   ${self} install [setup options] [--quiet]
-                          Install for this Windows user, without asking, and start it
+                          Install for this ${OS_NAME} user, without asking, and start it
   ${self} uninstall [--quiet]
                           Stop it and remove it
   ${self} setup [options] Change the setup:
@@ -37,7 +38,8 @@ settings page once installed. Commands, for support and for installing on many c
       --printer "<name>"        A printer on this computer, by its name in "printers"
       --default-printer         This computer's default printer
       --network <host[:port]>   A receipt printer on the network (ESC/POS, port 9100 unless given)
-      --columns <n>             Characters across a network receipt printer: 48 for 80 mm, 32 for 58 mm
+      --columns <n>             Characters across a receipt printer on the network, or one taking ESC/POS
+                                through CUPS: 48 for 80 mm, 32 for 58 mm
       --no-cut                  The network receipt printer has no cutter
       --folder <path>           No printer: save each job as a text file
       --escpos                  The receipt printer on this computer takes ESC/POS commands (--no-escpos: not)
@@ -66,10 +68,14 @@ settings page once installed. Commands, for support and for installing on many c
                           --raw ${RAW_LANGUAGES.join('|')})
 
   --config <file>  Use another setup file than ${defaultConfigPath()}
-
+${
+  PLATFORM === 'windows'
+    ? `
 The packaged program has no console window: to read what a command prints, send it on, as in
   ${self} printers | Out-Host
-`;
+`
+    : ''
+}`;
 
 type Values = Record<string, string | boolean | string[] | undefined>;
 
@@ -109,7 +115,7 @@ function describe(config: AgentConfig): string {
 function run(configPath: string): void {
   const config = readConfig(configPath);
   const log = logger(join(dirname(configPath), 'koshi-webprint.log'));
-  const fetch = createHandler({ state: fileState(configPath, config), version: VERSION, log, listPrinters: windowsPrinters });
+  const fetch = createHandler({ state: fileState(configPath, config), version: VERSION, log, listPrinters: systemPrinters });
   try {
     Bun.serve({ hostname: '127.0.0.1', port: config.port, maxRequestBodySize: MAX_BODY_BYTES + 1024 * 1024, fetch });
   } catch (error) {
@@ -134,10 +140,13 @@ function printerFromOptions(values: Values, current: PrinterConfig): PrinterConf
   // The drawer stays with the printer unless the command line says otherwise.
   const drawer = pin !== undefined ? { pin: pin as 2 | 5 } : values['no-drawer'] ? undefined : current.drawer;
   const withDrawer = <T extends object>(printer: T) => (drawer ? { ...printer, drawer } : printer);
-  const escpos = values.escpos ? true : values['no-escpos'] ? false : current.kind === 'windows' ? current.escpos : undefined;
-  const windows = (name?: string): PrinterConfig => withDrawer({ kind: 'windows' as const, ...(name ? { name } : {}), ...(escpos ? { escpos } : {}) });
-  if (values.printer) return windows(String(values.printer));
-  if (values['default-printer']) return windows();
+  const local = current.kind === 'windows' || current.kind === 'cups' ? current : undefined;
+  const escpos = values.escpos ? true : values['no-escpos'] ? false : local?.escpos;
+  const localColumns = columns ?? local?.columns;
+  const onThisComputer = (name?: string): PrinterConfig =>
+    withDrawer({ kind: LOCAL_KIND, ...(name ? { name } : {}), ...(escpos ? { escpos } : {}), ...(localColumns ? { columns: localColumns } : {}) });
+  if (values.printer) return onThisComputer(String(values.printer));
+  if (values['default-printer']) return onThisComputer();
   if (values.network) {
     const [host = '', port] = String(values.network).split(':');
     return withDrawer({ kind: 'network' as const, host, port: port ? Number(port) : 9100, columns: columns ?? 48, cut: !values['no-cut'] });
@@ -147,7 +156,7 @@ function printerFromOptions(values: Values, current: PrinterConfig): PrinterConf
   const { drawer: _, ...rest } = current;
   if (rest.kind === 'network') return withDrawer({ ...rest, columns: columns ?? rest.columns, cut: values['no-cut'] ? false : rest.cut });
   if (rest.kind === 'folder') return withDrawer({ ...rest, columns: columns ?? rest.columns });
-  return windows(rest.name);
+  return onThisComputer(rest.name);
 }
 
 /** Where labels print, as the command line asks, or as set up already. Undefined: none. */
@@ -157,7 +166,7 @@ function labelsFromOptions(values: Values, current: LabelPrinterConfig | undefin
   const given = values['label-language'] === undefined ? undefined : String(values['label-language']).toLowerCase();
   if (given !== undefined && !(LABEL_LANGUAGES as readonly string[]).includes(given)) fail(`--label-language takes one of ${LABEL_LANGUAGES.join(', ')}.`);
   const language = (given ?? current?.language ?? 'zpl') as LabelLanguage;
-  if (values['label-printer']) return { kind: 'windows', name: String(values['label-printer']), language };
+  if (values['label-printer']) return { kind: LOCAL_KIND, name: String(values['label-printer']), language };
   if (values['label-network']) {
     const [host = '', port] = String(values['label-network']).split(':');
     return { kind: 'network', host, port: port ? Number(port) : 9100, language };
@@ -172,8 +181,8 @@ function labelsFromOptions(values: Values, current: LabelPrinterConfig | undefin
 function pagesFromOptions(values: Values, current: PagePrinterConfig | undefined): PagePrinterConfig | undefined {
   const chosen = ['page-printer', 'page-default-printer', 'page-folder', 'page-same'].filter((name) => values[name] !== undefined && values[name] !== false);
   if (chosen.length > 1) fail('Choose one of --page-printer, --page-default-printer, --page-folder and --page-same.');
-  if (values['page-printer']) return { kind: 'windows', name: String(values['page-printer']) };
-  if (values['page-default-printer']) return { kind: 'windows' };
+  if (values['page-printer']) return { kind: LOCAL_KIND, name: String(values['page-printer']) };
+  if (values['page-default-printer']) return { kind: LOCAL_KIND };
   if (values['page-folder']) return { kind: 'folder', path: String(values['page-folder']) };
   if (values['page-same']) return undefined;
   return current;
@@ -229,7 +238,7 @@ function setup(configPath: string, values: Values): void {
 }
 
 async function listPrinters(): Promise<void> {
-  const printers = await windowsPrinters();
+  const printers = await systemPrinters();
   if (printers.length === 0) return console.log('This computer has no printers.');
   for (const printer of printers) console.log(`${printer.isDefault ? '* ' : '  '}${printer.name}`);
   console.log('\n* the default printer. Choose one with: setup --printer "<name>"');
@@ -271,7 +280,7 @@ async function printRawFile(config: AgentConfig, file: string, bytes: Buffer, la
   if (!parsed.success) fail(`${file} cannot be printed: ${parsed.error.issues[0]?.message ?? 'it is empty'}.`);
   const where = rawDestination(language);
   let printer: Printer;
-  if (printerName) printer = printerFor({ kind: 'windows', name: printerName });
+  if (printerName) printer = printerFor({ kind: LOCAL_KIND, name: printerName });
   else if (where === 'labels') printer = labelPrinterOf(config);
   else {
     printer = printerFor(config.printer);
@@ -300,7 +309,7 @@ async function printFile(configPath: string, file: string | undefined, printerNa
   const document: DocumentJob['document'] = type === 'html' ? { type, html: bytes.toString('utf8') } : { type, data: bytes.toString('base64') };
   const parsed = documentJob.safeParse({ title: basename(file).slice(0, 100), document, printer: printerName });
   if (!parsed.success) fail(`${file} cannot be printed: ${parsed.error.issues[0]?.message ?? 'it is not what its name says'}.`);
-  const printer = printerName ? printerFor({ kind: 'windows', name: printerName }) : pagePrinterFor(pagePrinterOf(readConfig(configPath)));
+  const printer = printerName ? printerFor({ kind: LOCAL_KIND, name: printerName }) : pagePrinterFor(pagePrinterOf(readConfig(configPath)));
   console.log(`Printing ${basename(file)} on ${printer.name}…`);
   await printer.printDocument(parsed.data, null);
   console.log('Sent.');
@@ -310,14 +319,14 @@ async function printFile(configPath: string, file: string | undefined, printerNa
 async function printerStatus(configPath: string, what: string | undefined, printerName: string | undefined): Promise<void> {
   const config = readConfig(configPath);
   let printer: Printer;
-  if (printerName) printer = printerFor({ kind: 'windows', name: printerName });
+  if (printerName) printer = printerFor({ kind: LOCAL_KIND, name: printerName });
   else if (what === 'pages') printer = pagePrinterFor(pagePrinterOf(config));
   else if (what === 'labels') printer = labelPrinterOf(config);
   else if (what === undefined || what === 'receipts') printer = printerFor(config.printer);
   else fail(`"status" says how the printer for receipts, pages or labels is: not "${what}".`);
   const condition = await printer.condition();
   console.log(condition.message);
-  if (condition.jobs) console.log(`${condition.jobs} job${condition.jobs === 1 ? '' : 's'} waiting in Windows' queue.`);
+  if (condition.jobs) console.log(`${condition.jobs} job${condition.jobs === 1 ? '' : 's'} waiting in the print queue.`);
   if (condition.ready === false) process.exitCode = 2;
 }
 
@@ -341,7 +350,7 @@ async function open(configPath: string, customConfig: boolean): Promise<void> {
     ? `Update Koshi webPrint on this computer to version ${VERSION}?`
     : formerInstall()
       ? `Update Print Companion on this computer to version ${VERSION}?\n\nIt is now called Koshi webPrint. Its printers and the sites allowed to print stay as they are.`
-      : `Install Koshi webPrint for ${process.env.USERNAME ?? 'you'}?\n\nIt lets the web apps you allow print on this computer's printers at once, with no print dialog: a receipt the moment a payment is taken, or a certificate. It starts when you sign in to Windows, and can be removed from Settings > Apps.`;
+      : `Install Koshi webPrint for ${process.env.USERNAME ?? process.env.USER ?? 'you'}?\n\nIt lets the web apps you allow print on this computer's printers at once, with no print dialog: a receipt the moment a payment is taken, or a certificate. It starts when you sign in to ${OS_NAME}. ${removalHint(places)}`;
   if (!(await message(question, 'question'))) return;
   await install({ places, configPath, customConfig, version: VERSION });
   // Read again: the setup may have come over from Print Companion, with a port of its own.

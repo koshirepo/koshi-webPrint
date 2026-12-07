@@ -1,8 +1,8 @@
 /**
  * Documents: PDFs, pictures and web pages, printed page by page on a printer Windows knows
- * (`windows-document.ps1`), or saved in a folder. A web page is first laid out as a PDF by
- * Microsoft Edge, which every Windows computer has (or Google Chrome), just as it would print
- * from the browser.
+ * (`windows-document.ps1`) or CUPS knows (`cups.ts`, on macOS and Linux), or saved in a folder.
+ * A web page is first laid out as a PDF by a browser, just as it would print from it: Microsoft
+ * Edge, which every Windows computer has, or Google Chrome, Chromium or Brave.
  *
  * The page a web page is laid out on: the size the job asks for, or else the paper the printer is
  * set up with. Scripts in it never run. It is served to the browser from an address of its own,
@@ -12,8 +12,9 @@
  */
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { PAPER_SIZES, type PageSettings, type PaperName, type PrintedDocumentJob } from './protocol';
+import { PLATFORM, type Platform } from './platform';
 import { PrintError, runPowerShell, scriptFile } from './powershell';
 import documentScript from './windows-document.ps1' with { type: 'text' };
 
@@ -96,20 +97,33 @@ export function htmlPolicy(origin: string | null): string {
   return [`default-src 'none'`, `img-src data: blob: https:${site}`, `style-src 'unsafe-inline' https:${site}`, `font-src data: https:${site}`, `base-uri https:${site}`, `form-action 'none'`].join('; ');
 }
 
-/** Microsoft Edge, or else Google Chrome, where Windows puts them. */
-export function findBrowser(env: Record<string, string | undefined> = process.env): string | null {
-  const programs = [env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', env.ProgramFiles ?? 'C:\\Program Files', env.LOCALAPPDATA].filter((folder): folder is string => Boolean(folder));
-  const candidates = [
-    ...programs.map((folder) => join(folder, 'Microsoft', 'Edge', 'Application', 'msedge.exe')),
-    ...programs.map((folder) => join(folder, 'Google', 'Chrome', 'Application', 'chrome.exe')),
-  ];
-  return candidates.find((path) => existsSync(path)) ?? null;
+/** Where a browser that lays pages out as PDFs may be: Edge or Chrome on Windows, those or Chromium or Brave elsewhere. */
+export function browserCandidates(env: Record<string, string | undefined> = process.env, platform: Platform = PLATFORM): string[] {
+  if (platform === 'windows') {
+    const programs = [env['ProgramFiles(x86)'] ?? 'C:\\Program Files (x86)', env.ProgramFiles ?? 'C:\\Program Files', env.LOCALAPPDATA].filter((folder): folder is string => Boolean(folder));
+    return [
+      ...programs.map((folder) => join(folder, 'Microsoft', 'Edge', 'Application', 'msedge.exe')),
+      ...programs.map((folder) => join(folder, 'Google', 'Chrome', 'Application', 'chrome.exe')),
+    ];
+  }
+  if (platform === 'macos') {
+    const apps = ['/Applications', ...(env.HOME ? [posix.join(env.HOME, 'Applications')] : [])];
+    const names = ['Google Chrome', 'Microsoft Edge', 'Chromium', 'Brave Browser'];
+    return names.flatMap((name) => apps.map((folder) => posix.join(folder, `${name}.app`, 'Contents', 'MacOS', name)));
+  }
+  const folders = (env.PATH ?? '/usr/local/bin:/usr/bin:/bin:/snap/bin').split(':').filter(Boolean);
+  const names = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'microsoft-edge-stable', 'brave-browser'];
+  return names.flatMap((name) => folders.map((folder) => posix.join(folder, name)));
+}
+
+export function findBrowser(env: Record<string, string | undefined> = process.env, platform: Platform = PLATFORM): string | null {
+  return browserCandidates(env, platform).find((path) => existsSync(path)) ?? null;
 }
 
 /** Lays a web page out as a PDF in `outFile`, the way the browser prints it. */
 export async function htmlToPdf(html: string, outFile: string, origin: string | null, timeoutMs = 60_000): Promise<void> {
   const browser = findBrowser();
-  if (!browser) throw new PrintError('Printing a web page needs Microsoft Edge or Google Chrome on this computer.');
+  if (!browser) throw new PrintError(PLATFORM === 'windows' ? 'Printing a web page needs Microsoft Edge or Google Chrome on this computer.' : 'Printing a web page needs Google Chrome, Microsoft Edge, Chromium or Brave on this computer.');
   const token = crypto.randomUUID();
   const policy = htmlPolicy(origin);
   const server = Bun.serve({
@@ -135,6 +149,8 @@ export async function htmlToPdf(html: string, outFile: string, origin: string | 
         '--disable-background-networking',
         '--disable-component-update',
         '--mute-audio',
+        // Chrome will not run as root (a Linux server, a container) inside its own sandbox.
+        ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []),
         `--user-data-dir=${profile}`,
         '--no-pdf-header-footer',
         `--print-to-pdf=${outFile}`,
@@ -167,8 +183,8 @@ export async function htmlToPdf(html: string, outFile: string, origin: string | 
 
 /* ------------------------------ Windows printers ------------------------------ */
 
-/** What `windows-document.ps1` is given. */
-export interface WindowsDocumentJob {
+/** How a PDF or a picture is printed: what `windows-document.ps1` is given, and what CUPS is told (see `cups.ts`). */
+export interface DocumentSettings {
   title: string;
   copies: number;
   type: 'pdf' | 'image';
@@ -182,7 +198,7 @@ export interface WindowsDocumentJob {
 }
 
 /** How a PDF or a picture is printed: as the job asks, else smaller to fit when it is larger than the paper. */
-export function fileJob(job: PrintedDocumentJob, type: 'pdf' | 'image'): WindowsDocumentJob {
+export function fileJob(job: PrintedDocumentJob, type: 'pdf' | 'image'): DocumentSettings {
   const { page } = job;
   return {
     title: job.title,
@@ -198,7 +214,7 @@ export function fileJob(job: PrintedDocumentJob, type: 'pdf' | 'image'): Windows
 }
 
 /** How a web page, once laid out as a PDF, is printed: on the paper it was laid out for, at its own size. */
-export function laidOutJob(job: PrintedDocumentJob, layout: HtmlLayout): WindowsDocumentJob {
+export function laidOutJob(job: PrintedDocumentJob, layout: HtmlLayout): DocumentSettings {
   return { ...fileJob(job, 'pdf'), paper: layout.given ? layout.paper : null, orientation: 'auto', margins: NO_MARGINS, scale: job.page.scale ?? 'actual' };
 }
 
@@ -232,7 +248,7 @@ export async function printDocumentOnWindows(job: PrintedDocumentJob, printerNam
   const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-doc-'));
   try {
     let file: string;
-    let settings: WindowsDocumentJob;
+    let settings: DocumentSettings;
     if (job.document.type === 'html') {
       const askedSize = job.page.size !== undefined;
       const layout = htmlLayout(job.page, askedSize ? null : (await describePrinter(printerName)).paper);

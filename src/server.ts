@@ -24,8 +24,9 @@ import {
   type PrinterList,
 } from './protocol';
 import { siteAllowed } from './config';
+import { LOCAL_KIND, OS_NAME } from './platform';
 import { conditionOf } from './condition';
-import { NotSetUp, PrintError, printerFor, type Printer, type WindowsPrinter } from './printers';
+import { NotSetUp, PrintError, printerFor, type Printer, type SystemPrinter } from './printers';
 import { isSettingsPath, settingsHandler } from './settings';
 import type { AgentState } from './state';
 
@@ -37,7 +38,7 @@ export interface AgentOptions {
   version: string;
   log?: (message: string) => void;
   /** The printers this computer has, for the settings page and `GET /printers`. */
-  listPrinters?: () => Promise<WindowsPrinter[]>;
+  listPrinters?: () => Promise<SystemPrinter[]>;
   /** A printer a job names. */
   namedPrinter?: (name: string) => Printer;
 }
@@ -71,7 +72,7 @@ function setUp(state: AgentState): Pick<AgentStatus, 'printer' | 'pages' | 'labe
   };
 }
 
-export function createHandler({ state, version, log = () => {}, listPrinters = async () => [], namedPrinter = (name) => printerFor({ kind: 'windows', name }) }: AgentOptions): (request: Request) => Promise<Response> {
+export function createHandler({ state, version, log = () => {}, listPrinters = async () => [], namedPrinter = (name) => printerFor({ kind: LOCAL_KIND, name }) }: AgentOptions): (request: Request) => Promise<Response> {
   const { port } = state.config;
   const hosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`]);
   const queue = oneAtATime();
@@ -176,7 +177,7 @@ export function createHandler({ state, version, log = () => {}, listPrinters = a
     }
     if (request.method === 'GET' && url.pathname === '/printers') {
       const printers = await listPrinters().catch(() => null);
-      if (!printers) return json({ error: 'printers_unknown', message: 'Windows did not say which printers this computer has.' }, 502, cors);
+      if (!printers) return json({ error: 'printers_unknown', message: `${OS_NAME} did not say which printers this computer has.` }, 502, cors);
       const list: PrinterList = { printers: printers.map((printer) => ({ name: printer.name, default: printer.isDefault })), ...setUp(state) };
       return json(list, 200, cors);
     }

@@ -5,10 +5,14 @@
  *
  * The packaged agent is its own installer: opened from anywhere else, it offers to install itself;
  * opened from where it is installed, it opens its settings page.
+ *
+ * This is how it goes on Windows; `install-unix.ts` does the same on macOS and Linux.
  */
 import { copyFileSync, existsSync, mkdirSync, readdirSync, rmdirSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { oldConfigPath, readConfig, writeConfig, type AgentConfigInput } from './config';
+import * as unix from './install-unix';
+import { PLATFORM, type Platform } from './platform';
 import { runPowerShell } from './powershell';
 import { AGENT_HEADER } from './protocol';
 
@@ -36,15 +40,20 @@ export interface Places {
   programDir: string;
   exe: string;
   shortcut: string;
-  /** Holds `Run` (what starts at sign-in) and `Uninstall` (Settings > Apps). */
+  /** Holds `Run` (what starts at sign-in) and `Uninstall` (Settings > Apps), on Windows. */
   registryRoot: string;
+  /** What starts it at sign-in on macOS (a LaunchAgent) and Linux (an autostart entry). */
+  autostart?: string;
+  /** Its icon, for Linux's menu. */
+  icon?: string;
 }
 
 /**
  * Where an install goes, for this Windows user. `KOSHI_WEBPRINT_SANDBOX` puts all of it under one
  * folder and a registry key of its own, to try installing without touching the real places.
  */
-export function installPlaces(env: Record<string, string | undefined> = process.env, names: Names = NAMES): Places {
+export function installPlaces(env: Record<string, string | undefined> = process.env, names: Names = NAMES, platform: Platform = PLATFORM): Places {
+  if (platform !== 'windows') return unix.unixPlaces(env, platform);
   const sandbox = env.KOSHI_WEBPRINT_SANDBOX;
   const programs = sandbox ? join(sandbox, 'Programs') : join(env.LOCALAPPDATA ?? '', 'Programs');
   const startMenu = sandbox ? join(sandbox, 'Start Menu') : join(env.APPDATA ?? '', 'Microsoft', 'Windows', 'Start Menu', 'Programs');
@@ -165,6 +174,7 @@ async function stopInstalled(places: Places): Promise<void> {
 }
 
 async function startAgent(exe: string, configPath: string | null): Promise<void> {
+  if (PLATFORM !== 'windows') return unix.startAgent(exe, configPath);
   await runPowerShell(
     ['-Command', 'Start-Process -FilePath $env:PC_EXE -ArgumentList $env:PC_ARGS -WorkingDirectory $env:PC_DIR'],
     30_000,
@@ -175,11 +185,13 @@ async function startAgent(exe: string, configPath: string | null): Promise<void>
 
 /** Opens an address in the default browser. */
 export async function openInBrowser(url: string): Promise<void> {
+  if (PLATFORM !== 'windows') return unix.openInBrowser(url);
   await runPowerShell(['-Command', 'Start-Process $env:PC_URL'], 30_000, { PC_URL: url }, 'The browser could not be opened');
 }
 
 /** A Windows message, in front of everything. A question answers whether Yes was chosen. */
 export async function message(text: string, kind: 'info' | 'error' | 'question' = 'info'): Promise<boolean> {
+  if (PLATFORM !== 'windows') return unix.message(text, kind);
   const answer = await runPowerShell(
     [
       '-Command',
@@ -217,6 +229,9 @@ export async function waitForAgent(port: number, timeoutMs = 15_000): Promise<st
 
 export const settingsUrl = (port: number, query = ''): string => `http://127.0.0.1:${port}/settings${query}`;
 
+/** How the person takes it away again, in words. */
+export const removalHint = (places: Places = installPlaces()): string => (PLATFORM === 'windows' ? 'It can be removed from Settings > Apps.' : unix.removalHint(places));
+
 /** Starts the agent if it does not run, from where it is installed or else this program, and waits for it. */
 export async function ensureRunning(places: Places, configPath: string, customConfig: boolean): Promise<void> {
   const { port } = readConfig(configPath);
@@ -239,7 +254,7 @@ export interface InstallOptions {
 
 /** Installs this program for the Windows user, or puts it in place of an older one, and starts it. */
 export async function install({ places, configPath, customConfig, version, setup }: InstallOptions): Promise<void> {
-  if (process.platform !== 'win32') throw new InstallError('Koshi webPrint installs on Windows only.');
+  if (PLATFORM !== 'windows') return unix.install({ places, configPath, customConfig, version, setup });
   const config = customConfig ? configPath : null;
   const former = formerInstall();
   if (former) await replaceFormer(former, configPath, customConfig);
@@ -263,11 +278,11 @@ export async function install({ places, configPath, customConfig, version, setup
 
 /* --------------------------------- uninstall --------------------------------- */
 
-const OWN_FILES = ['koshi-webprint.json', 'koshi-webprint.log', 'koshi-webprint.log.old'];
+export const OWN_FILES = ['koshi-webprint.json', 'koshi-webprint.log', 'koshi-webprint.log.old'];
 const OLD_FILES = ['print-companion.json', 'print-companion.log', 'print-companion.log.old'];
 
 /** Removes the folder if nothing else is left in it. */
-function removeIfEmpty(folder: string): void {
+export function removeIfEmpty(folder: string): void {
   try {
     if (readdirSync(folder).length === 0) rmdirSync(folder);
   } catch {
@@ -281,6 +296,7 @@ function removeIfEmpty(folder: string): void {
  * program, Windows deletes it a moment after it ends.
  */
 export async function uninstall(places: Places, configPath: string, isDefaultConfig: boolean): Promise<void> {
+  if (PLATFORM !== 'windows') return unix.uninstall(places, configPath, isDefaultConfig);
   if (basename(places.exe) !== EXE_NAME || basename(places.programDir) !== APP_NAME) throw new InstallError('That is not where Koshi webPrint is installed.');
   await stopInstalled(places);
   await removeRegistry(places);
@@ -302,6 +318,7 @@ export async function uninstall(places: Places, configPath: string, isDefaultCon
 
 /** An install from before 0.6.0, when the app was called Print Companion, or `null` when there is none. */
 export function formerInstall(env: Record<string, string | undefined> = process.env): Places | null {
+  if (PLATFORM !== 'windows') return null;
   const old = installPlaces(env, OLD_NAMES);
   return existsSync(old.exe) ? old : null;
 }

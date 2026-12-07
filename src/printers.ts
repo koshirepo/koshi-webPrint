@@ -3,6 +3,9 @@
  * finished document (a PDF, a picture, a web page: see `documents.ts`) or the printer's own
  * commands (see `raw.ts`), and puts it on paper, or in a file. Each also says whether it can print
  * now (see `condition.ts`), and a receipt printer opens the cash drawer plugged into it.
+ *
+ * A printer the computer knows prints through Windows' own printing on Windows, and through CUPS
+ * on macOS and Linux (see `cups.ts`).
  */
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
@@ -11,9 +14,11 @@ import { join } from 'node:path';
 import type { LabelLanguage, PrintedDocumentJob, PrintedJob, PrintedRawJob, PrinterCondition, PrinterKind } from './protocol';
 import { DEFAULT_COLUMNS, takesEscpos, type DrawerConfig, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
 import { conditionOf, escposCondition, labelCondition, windowsCondition } from './condition';
+import { cupsCondition, cupsPrinters, printDocumentOnCups, printOnCups, printRawOnCups } from './cups';
 import { printDocumentOnWindows, saveDocumentToFolder } from './documents';
 import { escpos } from './escpos';
 import { layout, toText } from './layout';
+import { LOCAL_KIND, PLATFORM } from './platform';
 import { PrintError, runPowerShell, scriptFile } from './powershell';
 import { drawerJob, printRawOnWindows, rawBytes, saveRawToFolder } from './raw';
 import windowsScript from './windows-print.ps1' with { type: 'text' };
@@ -49,23 +54,40 @@ function noteDrawer(folder: string, drawer: DrawerConfig): void {
   writeFileSync(join(folder, `${stamp}-${Math.random().toString(36).slice(2, 6)}-Cash-drawer.txt`), `Cash drawer opened (pin ${drawer.pin}).\n`);
 }
 
+/** How this computer prints on a printer it knows, by its name (none: the default printer). */
+interface LocalPrinting {
+  print: (job: PrintedJob, printerName?: string) => Promise<void>;
+  printDocument: (job: PrintedDocumentJob, printerName: string | undefined, origin: string | null) => Promise<void>;
+  printRaw: (job: PrintedRawJob, printerName?: string) => Promise<void>;
+  condition: (printerName: string | undefined, label: string) => Promise<PrinterCondition>;
+}
+const WINDOWS: LocalPrinting = { print: (job, name) => printOnWindows(job, name), printDocument: printDocumentOnWindows, printRaw: (job, name) => printRawOnWindows(job, name), condition: windowsCondition };
+const CUPS: LocalPrinting = { print: printOnCups, printDocument: printDocumentOnCups, printRaw: printRawOnCups, condition: cupsCondition };
+const LOCAL = PLATFORM === 'windows' ? WINDOWS : CUPS;
+
 const folderCondition = (name: string): Promise<PrinterCondition> => Promise.resolve({ ...conditionOf({ kind: 'folder', name }, [], null), message: `Each job is saved in ${name}.` });
 
 /** Where jobs laid out as lines print, and ESC/POS commands: the printer for receipts. Also any printer a job names. */
 export function printerFor(config: PrinterConfig): Printer {
   const drawer = config.drawer;
   switch (config.kind) {
-    case 'windows': {
+    case 'windows':
+    case 'cups': {
       const name = config.name ?? 'Default printer';
+      const escpos = takesEscpos(config);
+      // Through CUPS a receipt printer is often set up with no driver at all, so it is sent ESC/POS.
+      const asEscpos = LOCAL === CUPS && escpos;
       return {
-        kind: 'windows',
+        kind: LOCAL_KIND,
         name,
-        print: (job) => printOnWindows(job, config.name),
-        printDocument: (job, origin) => printDocumentOnWindows(job, config.name, origin),
-        printRaw: (job) => printRawOnWindows(job, config.name),
-        escpos: takesEscpos(config),
-        openDrawer: drawer ? () => printRawOnWindows(drawerJob(drawer), config.name) : null,
-        condition: () => windowsCondition(config.name, name),
+        print: asEscpos
+          ? (job) => LOCAL.printRaw({ title: job.title, copies: 1, raw: { language: 'escpos', bytes: receiptBytes(job, config.columns ?? DEFAULT_COLUMNS, true) } }, config.name)
+          : (job) => LOCAL.print(job, config.name),
+        printDocument: (job, origin) => LOCAL.printDocument(job, config.name, origin),
+        printRaw: (job) => LOCAL.printRaw(job, config.name),
+        escpos,
+        openDrawer: drawer ? () => LOCAL.printRaw(drawerJob(drawer), config.name) : null,
+        condition: () => LOCAL.condition(config.name, name),
       };
     }
     case 'network': {
@@ -108,7 +130,8 @@ export function labelPrinterFor(config: LabelPrinterConfig): Printer {
   const common = { print: onlyLabels, printDocument: onlyLabels, escpos: false, language: config.language, openDrawer: null };
   switch (config.kind) {
     case 'windows':
-      return { ...common, kind: 'windows', name: config.name, printRaw: (job) => printRawOnWindows(job, config.name), condition: () => windowsCondition(config.name, config.name) };
+    case 'cups':
+      return { ...common, kind: LOCAL_KIND, name: config.name, printRaw: (job) => LOCAL.printRaw(job, config.name), condition: () => LOCAL.condition(config.name, config.name) };
     case 'network': {
       const name = `${config.host}:${config.port}`;
       return { ...common, kind: 'network', name, printRaw: (job) => sendRaw(config.host, config.port, rawBytes(job)), condition: () => labelCondition({ kind: 'network', name }, config.host, config.port, config.language) };
@@ -169,18 +192,21 @@ export async function printOnWindows(job: PrintedJob, printerName?: string, outF
   }
 }
 
-export interface WindowsPrinter {
+export interface SystemPrinter {
   name: string;
   isDefault: boolean;
 }
 
 /** The printers installed on this computer, the default one marked. */
-export async function windowsPrinters(): Promise<WindowsPrinter[]> {
+export async function windowsPrinters(): Promise<SystemPrinter[]> {
   // As UTF-8, so a printer named in another script reads right.
   const out = await runPowerShell(['-Command', '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Printer | Select-Object Name, Default)'], 30_000);
   const list = JSON.parse(out.trim() || '[]') as { Name: string; Default: boolean }[];
   return list.map((printer) => ({ name: String(printer.Name), isDefault: Boolean(printer.Default) }));
 }
+
+/** The printers this computer knows, the default one marked. */
+export const systemPrinters: () => Promise<SystemPrinter[]> = PLATFORM === 'windows' ? windowsPrinters : cupsPrinters;
 
 /* ----------------------------------- folder ----------------------------------- */
 
