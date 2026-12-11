@@ -16,6 +16,7 @@ import { testLabelJob } from './raw';
 import { LOCAL_KIND, OS_NAME, PLATFORM } from './platform';
 import { createHandler, MAX_BODY_BYTES } from './server';
 import { fileState } from './state';
+import { sweepTempFolders } from './temp';
 
 const VERSION: string = manifest.version;
 /** Packaged as an .exe, rather than run from the source with Bun. */
@@ -115,13 +116,26 @@ function describe(config: AgentConfig): string {
 function run(configPath: string): void {
   const config = readConfig(configPath);
   const log = logger(join(dirname(configPath), 'koshi-webprint.log'));
-  const fetch = createHandler({ state: fileState(configPath, config), version: VERSION, log, listPrinters: systemPrinters });
+  const handle = createHandler({ state: fileState(configPath, config), version: VERSION, log, listPrinters: systemPrinters });
   try {
-    Bun.serve({ hostname: '127.0.0.1', port: config.port, maxRequestBodySize: MAX_BODY_BYTES + 1024 * 1024, fetch });
+    Bun.serve({
+      hostname: '127.0.0.1',
+      port: config.port,
+      // Past the limit for a job, so one too large is answered in words the site can read; far past it, the server refuses it by itself.
+      maxRequestBodySize: MAX_BODY_BYTES * 4,
+      fetch: (request, server) => {
+        // A job is answered when it has printed, which can take minutes (a long PDF, a job waiting
+        // its turn), not cut off after the server's ten seconds. Every step has a time limit of its own.
+        server.timeout(request, 0);
+        return handle(request);
+      },
+    });
   } catch (error) {
     log(`Could not listen on port ${config.port}: Koshi webPrint is probably running already. (${error instanceof Error ? error.message : String(error)})`);
     process.exit(1);
   }
+  // What earlier runs left in the temporary folder, and no run still going uses.
+  sweepTempFolders();
   log(`Koshi webPrint ${VERSION} started. ${describe(config)}.`);
 }
 

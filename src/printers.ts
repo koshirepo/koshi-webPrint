@@ -7,7 +7,7 @@
  * A printer the computer knows prints through Windows' own printing on Windows, and through CUPS
  * on macOS and Linux (see `cups.ts`).
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +21,7 @@ import { layout, toText } from './layout';
 import { LOCAL_KIND, PLATFORM } from './platform';
 import { PrintError, runPowerShell, scriptFile } from './powershell';
 import { drawerJob, printRawOnWindows, rawBytes, saveRawToFolder } from './raw';
+import { removeQuietly } from './temp';
 import windowsScript from './windows-print.ps1' with { type: 'text' };
 
 export { PrintError, runPowerShell };
@@ -188,7 +189,7 @@ export async function printOnWindows(job: PrintedJob, printerName?: string, outF
   try {
     await runPowerShell(['-File', scriptFile('windows-print.ps1', windowsScript), '-Job', jobFile, ...(printerName ? ['-Printer', printerName] : []), ...(outFile ? ['-OutFile', outFile] : [])], 60_000);
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    removeQuietly(folder);
   }
 }
 

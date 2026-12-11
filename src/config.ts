@@ -18,14 +18,52 @@ export const DEFAULT_PORT = 17777;
 export const DEFAULT_COLUMNS = 48;
 
 /**
+ * Names under which anyone can have a site of their own, so a star in front of one would cover
+ * the sites of many owners: hosting services, and the second levels of countries' names. Top-level
+ * names (`com`, `in`) are refused for having no dot.
+ */
+const SHARED_NAMES = new Set([
+  'github.io', 'gitlab.io', 'pages.dev', 'workers.dev', 'netlify.app', 'vercel.app', 'web.app', 'firebaseapp.com', 'appspot.com',
+  'herokuapp.com', 'azurewebsites.net', 'azurestaticapps.net', 'cloudfront.net', 'amazonaws.com', 'onrender.com', 'fly.dev',
+  'railway.app', 'glitch.me', 'repl.co', 'replit.app', 'surge.sh', 'ngrok.io', 'ngrok-free.app', 'ngrok.app', 'trycloudflare.com',
+  'blogspot.com', 'wordpress.com', 'wixsite.com', 'myshopify.com', '000webhostapp.com', 'deno.dev', 'codeberg.page',
+]);
+const COUNTRY_SECOND_LEVELS = new Set(['ac', 'co', 'com', 'edu', 'gen', 'gov', 'firm', 'ind', 'mil', 'ne', 'net', 'nic', 'or', 'org', 'res', 'sch']);
+
+/** Whether a star in front of `host` would let any number of unrelated sites print. */
+function sharedByMany(host: string): boolean {
+  // Every name on this computer is the person's own: `http://*.localhost` serves an app's tenants while it is built.
+  if (host === 'localhost') return false;
+  const labels = host.split('.');
+  if (labels.length < 2 || /^\d+$/.test(labels.at(-1)!) || host.startsWith('[')) return true;
+  if (SHARED_NAMES.has(host)) return true;
+  return labels.length === 2 && labels[1]!.length === 2 && COUNTRY_SECOND_LEVELS.has(labels[0]!);
+}
+
+const WILDCARD = /^(https?):\/\/\*\.([^/\s*]+)\/?$/i;
+
+/** Whether `raw` is a site with a star in front of a name many owners have sites under, such as `https://*.com`. */
+export function wildcardTooWide(raw: string): boolean {
+  const wildcard = raw.trim().match(WILDCARD);
+  if (!wildcard) return false;
+  try {
+    return sharedByMany(new URL(`${wildcard[1]}://${wildcard[2]}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * A site as the browser names it when it asks to print: `https://app.example.com`. A star
  * stands for any one name in front, `https://*.example.com`, so one setup serves every tenant of
- * a deployment. Anything after the address (a path) is dropped.
+ * a deployment; not in front of a name many owners have sites under (`*.com`, `*.github.io`).
+ * Anything after the address (a path) is dropped.
  */
 export function normalizeSite(raw: string): string | null {
   const text = raw.trim();
-  const wildcard = text.match(/^(https?):\/\/\*\.([^/\s*]+)\/?$/i);
+  const wildcard = text.match(WILDCARD);
   if (wildcard) {
+    if (wildcardTooWide(text)) return null;
     const rest = normalizeSite(`${wildcard[1]}://${wildcard[2]}`);
     return rest ? rest.replace('://', '://*.') : null;
   }

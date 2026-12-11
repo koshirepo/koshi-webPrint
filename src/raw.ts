@@ -3,13 +3,14 @@
  * They are sent as they are, past any driver: to a Windows printer through its queue as RAW
  * (`windows-raw.ps1`), to a printer on the network on its raw port, or saved in a folder.
  */
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { LabelLanguage, PrintedRawJob, RawLanguage } from './protocol';
 import type { DrawerConfig } from './config';
 import { toAscii } from './layout';
 import { runPowerShell, scriptFile } from './powershell';
+import { removeQuietly } from './temp';
 import rawScript from './windows-raw.ps1' with { type: 'text' };
 
 /** The script that sends commands to a Windows printer and reads its state. */
@@ -37,7 +38,7 @@ export async function printRawOnWindows(job: PrintedRawJob, printerName?: string
       60_000,
     );
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    removeQuietly(folder);
   }
 }
 

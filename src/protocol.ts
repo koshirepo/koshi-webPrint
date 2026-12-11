@@ -296,6 +296,23 @@ export interface PrinterCondition {
   message: string;
 }
 
+/**
+ * In the answer to a job a printer on the computer took while it cannot print (switched off, out
+ * of paper): the job waits in the computer's print queue, and prints once the printer can.
+ */
+export interface PrintWaiting {
+  problems: PrinterProblem[];
+  /** Why, and that the job waits, in words for the person at the computer. */
+  message: string;
+}
+
+/** What a job that went to the printer answers. */
+export interface PrintAnswer {
+  ok: true;
+  /** Present when the printer cannot print it yet. */
+  waiting?: PrintWaiting;
+}
+
 /** A page to check the printer with. */
 export function testPrintJob(printedAt: string): PrintJob {
   return {

@@ -99,9 +99,30 @@ describe('the settings page', () => {
     expect(response.headers.get('referrer-policy')).toBe('same-origin');
     const html = await response.text();
     expect(html).toContain('The default printer (EPSON L130 Series)');
-    expect(html).toContain('<option>TVS RP3160</option>');
+    expect(html).toContain('<option value="TVS RP3160">TVS RP3160</option>');
     expect(html).toContain('https://greenwood.example.com');
     expect(html).not.toContain('<script');
+  });
+
+  test('a printer whose name has two spaces in a row is saved by its name as it is', async () => {
+    const { handle, state } = agent();
+    const listed = createHandler({ state, version: '0.2.0', listPrinters: async () => [{ name: 'POS  80', isDefault: false }] });
+    expect(await (await listed(get('/settings'))).text()).toContain('<option value="POS  80">POS  80</option>');
+    await submit(handle, '/settings/printer', { kind: 'windows', name: 'POS  80' });
+    expect(state.config.printer).toMatchObject({ kind: 'windows', name: 'POS  80' });
+  });
+
+  test('the welcome after installing names the system, not the code that does', async () => {
+    const html = await (await agent().handle(get('/settings?welcome'))).text();
+    expect(html).toContain('Koshi webPrint is installed.');
+    expect(html).not.toContain('${');
+  });
+
+  test('is shown when opened, and is nothing to a picture or a script another site points at it', async () => {
+    const { handle } = agent();
+    const as = (dest: string) => new Request(`${HOME}/settings`, { headers: { host: '127.0.0.1:17777', 'sec-fetch-dest': dest } });
+    expect((await handle(as('document'))).status).toBe(200);
+    for (const dest of ['image', 'script', 'iframe', 'empty']) expect((await handle(as(dest))).status).toBe(403);
   });
 
   test('a web app can ask for its site, and the person at the computer allows it', async () => {
@@ -148,6 +169,7 @@ describe('the settings page', () => {
   test('something that is not a site address is refused with a reason', async () => {
     const { handle, state } = agent();
     expect(await submit(handle, '/settings/sites', { action: 'add', site: 'greenwood school' })).toContain('is not a site address');
+    expect(await submit(handle, '/settings/sites', { action: 'add', site: 'https://*.com' })).toContain('would let the sites of many owners print');
     expect(state.config.sites).toEqual([]);
   });
 

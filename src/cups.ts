@@ -4,7 +4,7 @@
  * with. CUPS turns PDFs and pictures into what each printer takes, with its driver; a job with
  * `raw` is sent past the driver as it is, the way Windows sends a RAW job.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { conditionOf } from './condition';
@@ -13,6 +13,7 @@ import { receiptPdf } from './pdf';
 import { PrintError } from './powershell';
 import { PAPER_SIZES, type PaperName, type PrintedDocumentJob, type PrintedJob, type PrintedRawJob, type PrinterCondition, type PrinterProblem } from './protocol';
 import { firstLine, runOk, runProgram } from './run';
+import { removeQuietly } from './temp';
 
 const MISSING = 'CUPS, which prints on macOS and Linux, is not on this computer (its lp and lpstat commands were not found). On Linux, install the cups-client package.';
 
@@ -169,7 +170,7 @@ async function withFile<T>(name: string, bytes: Uint8Array, use: (file: string) 
     writeFileSync(file, bytes);
     return await use(file);
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    removeQuietly(folder);
   }
 }
 
@@ -202,7 +203,7 @@ export async function printDocumentOnCups(job: PrintedDocumentJob, printerName: 
     }
     await lpPrint(file, { printer: printerName, title: job.title, copies: job.copies, options: lpOptions(settings) });
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    removeQuietly(folder);
   }
 }
 

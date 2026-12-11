@@ -16,6 +16,7 @@ import { join, posix } from 'node:path';
 import { PAPER_SIZES, type PageSettings, type PaperName, type PrintedDocumentJob } from './protocol';
 import { PLATFORM, type Platform } from './platform';
 import { PrintError, runPowerShell, scriptFile } from './powershell';
+import { removeQuietly } from './temp';
 import documentScript from './windows-document.ps1' with { type: 'text' };
 
 /** Millimetres. */
@@ -267,7 +268,7 @@ export async function printDocumentOnWindows(job: PrintedDocumentJob, printerNam
       5 * 60_000,
     );
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    removeQuietly(folder);
   }
 }
 

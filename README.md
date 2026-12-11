@@ -138,7 +138,7 @@ if (found.state === 'not-installed') {
 }
 if (found.state === 'not-connected') window.open(connectUrl()); // the person allows this site
 if (found.state === 'ready') {
-  await print({
+  const { waiting } = await print({
     title: 'Receipt 42',
     lines: [
       { kind: 'text', text: 'Greenwood Store', align: 'center', bold: true, large: true },
@@ -147,6 +147,8 @@ if (found.state === 'ready') {
       { kind: 'pair', left: 'Total', right: '120.00', bold: true },
     ],
   });
+  // The printer took it but cannot print yet (switched off, out of paper): it waits in the print queue.
+  if (waiting) showWarning(waiting.message);
 }
 ```
 

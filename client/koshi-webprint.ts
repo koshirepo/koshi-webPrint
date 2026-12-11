@@ -177,6 +177,20 @@ export interface PrinterCondition {
   message: string;
 }
 
+/**
+ * A job a printer on the computer took while it cannot print it (switched off, out of paper): it
+ * waits in the computer's print queue, and prints once the printer can. Show `message` as a warning.
+ */
+export interface PrintWaiting {
+  problems: PrinterProblem[];
+  message: string;
+}
+
+/** What printing answered: `waiting` when the job waits for the printer, else null. Versions before 0.8 never say. */
+export interface PrintResult {
+  waiting: PrintWaiting | null;
+}
+
 /** Whether the Koshi webPrint that answered can print what the app is about to send. */
 export const supports = (status: Pick<WebPrintStatus, 'features'>, feature: Feature): boolean => (status.features ?? ['lines']).includes(feature);
 
@@ -300,13 +314,19 @@ export async function check(options: WebPrintOptions = {}): Promise<WebPrintChec
   }
 }
 
-/** Prints a job, or throws a `WebPrintError` that says in words a person can act on why not. */
-export async function print(job: PrintJob | DocumentJob | RawJob, options: WebPrintOptions = {}): Promise<void> {
+/**
+ * Prints a job, or throws a `WebPrintError` that says in words a person can act on why not. A job
+ * the printer cannot print yet comes back with `waiting`: say so, as it is not on paper.
+ */
+export async function print(job: PrintJob | DocumentJob | RawJob, options: WebPrintOptions = {}): Promise<PrintResult> {
   // A Windows printer can take a few seconds to start, a jammed one longer, and a long document
   // longer still: Koshi webPrint answers once it is printed.
   const timeoutMs = 'document' in job ? 5 * 60_000 : 90_000;
   const response = await call(options, '/print', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(job) }, timeoutMs);
   if (!response.ok) throw await failure(response, `Koshi webPrint refused the job (${response.status}).`);
+  const body = (await response.json().catch(() => null)) as { waiting?: Partial<PrintWaiting> } | null;
+  const waiting = body?.waiting;
+  return { waiting: typeof waiting?.message === 'string' ? { problems: Array.isArray(waiting.problems) ? waiting.problems : [], message: waiting.message } : null };
 }
 
 /* --------------------------------- documents --------------------------------- */
@@ -324,12 +344,12 @@ export async function toBase64(data: Blob | ArrayBuffer | Uint8Array | string): 
 }
 
 /** Prints a PDF, on the printer set up for pages unless the job names another. */
-export async function printPdf(pdf: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<void> {
+export async function printPdf(pdf: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<PrintResult> {
   return print({ ...job, document: { type: 'pdf', data: await toBase64(pdf) } }, options);
 }
 
 /** Prints a PNG or JPEG picture. */
-export async function printImage(image: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<void> {
+export async function printImage(image: Blob | ArrayBuffer | Uint8Array | string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<PrintResult> {
   return print({ ...job, document: { type: 'image', data: await toBase64(image) } }, options);
 }
 
@@ -338,7 +358,7 @@ export async function printImage(image: Blob | ArrayBuffer | Uint8Array | string
  * not run; pictures, styles and fonts load from this site and from https addresses, and relative
  * addresses are read from this site.
  */
-export async function printHtml(html: string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<void> {
+export async function printHtml(html: string, job: DocumentOptions, options: WebPrintOptions = {}): Promise<PrintResult> {
   return print({ ...job, document: { type: 'html', html } }, options);
 }
 
@@ -361,7 +381,7 @@ export async function getPrinters(options: WebPrintOptions = {}): Promise<Printe
  *   await printRaw('zpl', '^XA^FO40,40^A0N,40,40^FDHello^FS^XZ', { title: 'Label 42' });
  *   await printRaw('escpos', '\x1b@Hello\n\x1dVB\x03', { title: 'Receipt 42' });
  */
-export async function printRaw(language: RawLanguage, commands: string | Blob | ArrayBuffer | Uint8Array, job: Omit<RawJob, 'raw'>, options: WebPrintOptions = {}): Promise<void> {
+export async function printRaw(language: RawLanguage, commands: string | Blob | ArrayBuffer | Uint8Array, job: Omit<RawJob, 'raw'>, options: WebPrintOptions = {}): Promise<PrintResult> {
   const raw = typeof commands === 'string' ? { language, text: commands } : { language, data: await toBase64(commands) };
   return print({ ...job, raw }, options);
 }

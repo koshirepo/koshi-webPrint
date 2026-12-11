@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { agentConfig, type AgentConfigInput } from '../src/config';
 import { PrintError, type Printer } from '../src/printers';
-import { createHandler, oneAtATime } from '../src/server';
+import { bodyText, createHandler, oneAtATime } from '../src/server';
 import { agentState } from '../src/state';
 import { fakePrinter, sentLists, type FakeOptions } from './fakes';
 
@@ -168,8 +168,18 @@ describe('documents', () => {
     const big = Buffer.alloc(5 * 1024 * 1024, 0x20);
     big.write('%PDF-');
     expect((await handle(post({ title: 'Report', document: { type: 'pdf', data: big.toString('base64') } }))).status).toBe(200);
-    expect((await handle(post(`{"title":"x","document":{"type":"pdf","data":"${'A'.repeat(35 * 1024 * 1024)}"}}`))).status).toBe(413);
+    const tooLarge = await handle(post(`{"title":"x","document":{"type":"pdf","data":"${'A'.repeat(35 * 1024 * 1024)}"}}`));
+    expect(tooLarge.status).toBe(413);
+    // In words the site can read, so it does not take Koshi webPrint for gone.
+    expect(tooLarge.headers.get('access-control-allow-origin')).toBe(SITE);
+    expect(((await tooLarge.json()) as { error: string }).error).toBe('too_large');
     expect(documents).toHaveLength(1);
+  });
+
+  test('a body is measured in bytes, and read to its end when it is too large', async () => {
+    expect(await bodyText(new Request('http://x/', { method: 'POST', body: 'é'.repeat(4) }), 8)).toBe('éééé');
+    expect(await bodyText(new Request('http://x/', { method: 'POST', body: 'é'.repeat(5) }), 8)).toBeNull();
+    expect(await bodyText(new Request('http://x/', { method: 'POST' }), 8)).toBe('');
   });
 
   test('a printer problem with a document comes back in words', async () => {
@@ -328,6 +338,64 @@ describe("a printer's status", () => {
     expect((await job).status).toBe(200);
     const after = (await (await handle(request('/printer-status'))).json()) as { message: string };
     expect(after.message).toBe('Counter printer is ready.');
+  });
+
+  test('is asked once for everyone who asks within a few seconds', async () => {
+    let asked = 0;
+    const { handle } = agent({
+      counter: {
+        condition: {},
+        onCondition: async () => {
+          asked += 1;
+          await Bun.sleep(20);
+        },
+      },
+    });
+    const answers = await Promise.all([1, 2, 3].map(() => handle(request('/printer-status'))));
+    expect(answers.map((answer) => answer.status)).toEqual([200, 200, 200]);
+    await handle(request('/printer-status'));
+    expect(asked).toBe(1);
+  });
+});
+
+describe('a job for a printer that cannot print now', () => {
+  const off = { ready: false, problems: ['offline' as const], message: 'Counter printer is offline: check that it is switched on and connected.' };
+
+  test('is taken, and the answer says it waits in the print queue, and why', async () => {
+    const { handle, printed } = agent({ counter: { condition: off } });
+    const response = await handle(post(job));
+    expect(response.status).toBe(200);
+    const answer = (await response.json()) as { ok: boolean; waiting: { problems: string[]; message: string } };
+    expect(answer.ok).toBe(true);
+    expect(answer.waiting.problems).toEqual(['offline']);
+    expect(answer.waiting.message).toStartWith(off.message);
+    expect(answer.waiting.message).toContain('print queue');
+    expect(printed).toHaveLength(1);
+  });
+
+  test('is told of only for the printer the job goes to', async () => {
+    const { handle } = agent({ counter: { condition: off } });
+    // The office printer is ready, so a document on it is not said to wait; nor a job naming a printer that is.
+    expect(await (await handle(post({ title: 'Report', document: { type: 'html', html: '<p>Hi</p>' } }))).json()).toEqual({ ok: true });
+    const named = await handle(post({ ...job, printer: 'Counter printer' }));
+    expect(((await named.json()) as { waiting?: unknown }).waiting).toBeUndefined();
+  });
+
+  test('on the network or in a folder is not asked about: it fails outright, or is saved', async () => {
+    let asked = 0;
+    const { handle } = agent({ counter: { kind: 'network', condition: off, onCondition: async () => void (asked += 1) } });
+    expect(await (await handle(post(job))).json()).toEqual({ ok: true });
+    expect(asked).toBe(0);
+  });
+
+  test('that fails is answered as a failure, however the printer is', async () => {
+    const { handle } = agent({
+      counter: { condition: off },
+      print: async () => {
+        throw new PrintError('There is no printer called POS-80 on this computer.');
+      },
+    });
+    expect((await handle(post(job))).status).toBe(502);
   });
 });
 

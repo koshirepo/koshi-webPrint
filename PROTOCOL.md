@@ -25,7 +25,9 @@ made with `fetch` from the app's page (with `credentials: 'omit'`; nothing needs
   reach devices on the computer or the network the first time.
 
 An entry may be a whole site (`https://app.example.com`) or every subdomain of one
-(`https://*.example.com`).
+(`https://*.example.com`), but not of a name under which anyone can have a site: a top-level name
+(`https://*.com`), a country's second level (`https://*.co.in`) or a hosting service's
+(`https://*.github.io`, `https://*.vercel.app`) is refused.
 
 ### Asking to be allowed
 
@@ -37,7 +39,8 @@ http://127.0.0.1:17777/settings?site=https%3A%2F%2Fapp.example.com
 
 The page asks them whether that site may print, and they choose **Allow** or **Not now**. A site
 cannot allow itself: changes on that page are taken only from the page itself. When they come
-back, check the status again.
+back, check the status again. Open the page as a page (a link, `window.open`): loaded any other way
+(a picture, a frame, `fetch`), it answers `403`.
 
 ### Telling "not installed" from "not allowed"
 
@@ -138,6 +141,10 @@ What a printer tells depends on the printer:
 - **A folder** is always ready.
 
 `?for=labels` with no label printer set up answers `409` `not_set_up`, as below.
+
+Asking a printer on the computer takes a second or two, so an answer is kept for 5 seconds and
+given to everyone who asks meanwhile. An app showing whether the printer is ready can ask every
+half minute or so.
 
 ## `POST /drawer`
 
@@ -297,13 +304,37 @@ otherwise). A folder keeps them as a file (`.bin` for ESC/POS, `.zpl`, `.tspl` a
 When the printer a job needs is not set up (no label printer, or a receipt printer not said to take
 ESC/POS), Koshi webPrint answers `409` `not_set_up`, and its message says what to set up.
 
+### A job for a printer that cannot print yet
+
+A printer on the computer (`windows` or `cups`) takes a job even while it cannot print it: switched
+off, out of paper, paused. The computer's print queue keeps the job, and it prints once the printer
+can, which may be much later. Koshi webPrint asks the printer how it is while the job goes, and when
+it cannot print, the answer says so (from 0.8):
+
+```json
+{
+  "ok": true,
+  "waiting": {
+    "problems": ["offline"],
+    "message": "EPSON L130 Series is offline: check that it is switched on and connected. The job waits in Windows’ print queue, and prints once the printer can."
+  }
+}
+```
+
+Show `message` as a warning, not as printed. A printer that does not say how it is (`ready: null`)
+is not said to wait. A receipt or label printer on the network is not asked: one that cannot be
+reached fails the job (`502`), and one that is stopped says so only through `GET /printer-status`.
+
+A job is answered once it is printed, or given to the print queue, however long that takes (a long
+PDF, a job waiting its turn behind others): wait as long as the client allows.
+
 ### Answers, for every job
 
 | Status | Body                                                    | Means                                                                      |
 | ------ | ------------------------------------------------------- | -------------------------------------------------------------------------- |
-| `200`  | `{ "ok": true }`                                        | Printed.                                                                   |
+| `200`  | `{ "ok": true }`, and `waiting` when it waits           | Printed, or taken by the computer's print queue (see below).               |
 | `400`  | `{ "error": "invalid_job", "message": "…" }`            | The body is not JSON.                                                      |
-| `413`  | `{ "error": "too_large", "message": "…" }`              | Over 34 MB.                                                                |
+| `413`  | `{ "error": "too_large", "message": "…" }`              | Over 34 MB. Past 136 MB the answer is bare, without CORS.                  |
 | `415`  | `{ "error": "unsupported_media_type", "message": "…" }` | Not sent as `application/json`.                                            |
 | `409`  | `{ "error": "not_set_up", "message": "…" }`             | What the job needs is not set up on that computer: a printer for labels, a receipt printer that takes ESC/POS, a cash drawer. `message` says what to set up on Koshi webPrint's page. |
 | `422`  | `{ "error": "invalid_job", "message": "…" }`            | Not a job this version can print: wrong fields, a file that is not what its `type` says, or something newer than this version. `message` names the field. |

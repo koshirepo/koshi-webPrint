@@ -21,6 +21,8 @@ export interface FakeOptions {
   printDocument?: Printer['printDocument'];
   printRaw?: Printer['printRaw'];
   condition?: Partial<PrinterCondition>;
+  /** Runs each time it is asked how it is. */
+  onCondition?: () => Promise<void>;
 }
 
 export function fakePrinter(name: string, sent: Sent, options: FakeOptions = {}): Printer {
@@ -43,6 +45,9 @@ export function fakePrinter(name: string, sent: Sent, options: FakeOptions = {})
       sent.raw.push({ ...job, on: name });
     },
     openDrawer: options.drawer ? async () => void sent.drawers.push(name) : null,
-    condition: async () => ({ printer: { kind, name }, ready: true, problems: [], jobs: 0, message: `${name} is ready.`, ...options.condition }),
+    condition: async () => {
+      await options.onCondition?.();
+      return { printer: { kind, name }, ready: true, problems: [], jobs: 0, message: `${name} is ready.`, ...options.condition };
+    },
   };
 }

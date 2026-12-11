@@ -9,7 +9,7 @@
  * its own, so none can make the person click on it unawares. The page runs no script.
  */
 import { LABEL_LANGUAGES, LANGUAGE_NAMES, PRINTER_KIND_LABELS, documentJob, printJob, testPrintJob, type LabelLanguage, type PrintedDocumentJob, type PrintedJob, type PrintedRawJob, type PrinterCondition } from './protocol';
-import { DEFAULT_COLUMNS, normalizeSite, type AgentConfig, type DrawerConfig, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
+import { DEFAULT_COLUMNS, normalizeSite, wildcardTooWide, type AgentConfig, type DrawerConfig, type LabelPrinterConfig, type PagePrinterConfig, type PrinterConfig } from './config';
 import { testPageHtml } from './documents';
 import { PrintError, type Printer, type SystemPrinter } from './printers';
 import { testLabelJob } from './raw';
@@ -96,6 +96,9 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
     const action = form.get('action');
     const given = String(form.get('site') ?? '');
     const site = normalizeSite(given);
+    if (!site && wildcardTooWide(given)) {
+      return back({ tone: 'error', text: `“${given}” would let the sites of many owners print, not one app’s. Give the app’s own address, such as https://*.app.example.com or https://app.example.com.` });
+    }
     if (!site) return back({ tone: 'error', text: `“${given}” is not a site address. Give it the way the browser shows it, such as https://app.example.com.` });
     if (action === 'remove') {
       state.update((config) => ({ ...config, sites: config.sites.filter((one) => one !== site) }));
@@ -223,6 +226,10 @@ export function settingsHandler({ state, version, log, listPrinters, print, prin
       return new Response(null, { status: 303, headers: { Location: '/settings' } });
     }
     if (request.method === 'GET') {
+      // The page someone opens, and nothing else: a picture or a script another site points here
+      // gets nothing, so no site can keep this computer asking its printers how they are.
+      const dest = request.headers.get('sec-fetch-dest');
+      if (dest !== null && dest !== 'document') return new Response('Forbidden', { status: 403, headers: { 'Cache-Control': 'no-store' } });
       const notice = flash;
       flash = null;
       const asked = normalizeSite(url.searchParams.get('site') ?? '');
@@ -349,7 +356,8 @@ function printerSection(view: SettingsView): string {
   const names = view.printers.map((printer) => printer.name);
   // A printer chosen earlier stays in the list, even while the computer does not list it.
   if (windowsName && !names.includes(windowsName)) names.unshift(windowsName);
-  const options = [`<option value=""${selected(!windowsName)}>The default printer${standard ? ` (${escape(standard)})` : ''}</option>`, ...names.map((name) => `<option${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
+  // Each name in `value` too: the text of an option is sent with its spaces run together.
+  const options = [`<option value=""${selected(!windowsName)}>The default printer${standard ? ` (${escape(standard)})` : ''}</option>`, ...names.map((name) => `<option value="${escape(name)}"${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
   const folder =
     current.kind === 'folder'
       ? `<label class="choice"><input type="radio" name="kind" value="folder" checked> <span><strong>${PRINTER_KIND_LABELS.folder}</strong><span class="muted">Each job is saved as a file, for trying Koshi webPrint out.</span></span></label>
@@ -393,7 +401,7 @@ function labelsSection(view: SettingsView): string {
   const network = current?.kind === 'network' ? current : null;
   const names = view.printers.map((printer) => printer.name);
   if (windowsName && !names.includes(windowsName)) names.unshift(windowsName);
-  const options = [`<option value=""${selected(!windowsName)}>Choose the label printer</option>`, ...names.map((name) => `<option${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
+  const options = [`<option value=""${selected(!windowsName)}>Choose the label printer</option>`, ...names.map((name) => `<option value="${escape(name)}"${selected(name === windowsName)}>${escape(name)}</option>`)].join('');
   const language = current?.language ?? 'zpl';
   const languages = LABEL_LANGUAGES.map((one) => `<option value="${one}"${selected(one === language)}>${escape(LANGUAGE_NAMES[one])}</option>`).join('');
   const folder =
@@ -475,7 +483,7 @@ export function renderSettings(view: SettingsView): string {
         ? `<div class="note ok" role="status">${escape(view.asked)} may print on this computer already.</div>`
         : '';
   const welcome = view.welcome
-    ? '<div class="note ok" role="status">Koshi webPrint is installed. It runs in the background and starts when you sign in to ${OS_NAME}. Choose the printer below, then connect the web apps that print through it.</div>'
+    ? `<div class="note ok" role="status">Koshi webPrint is installed. It runs in the background and starts when you sign in to ${OS_NAME}. Choose the printer below, then connect the web apps that print through it.</div>`
     : '';
   const notice = view.notice ? `<div class="note ${view.notice.tone}" role="${view.notice.tone === 'error' ? 'alert' : 'status'}">${escape(view.notice.text)}</div>` : '';
   return `<!doctype html>

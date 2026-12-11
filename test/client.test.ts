@@ -12,6 +12,7 @@ import {
   type DocumentJob as ServerDocumentJob,
   type PrinterCondition,
   type PrinterList,
+  type PrintWaiting,
   type PrintJob as ServerPrintJob,
   type RawJob as ServerRawJob,
 } from '../src/protocol';
@@ -31,17 +32,25 @@ const samePrinters = (list: PrinterList): client.PrinterList => list;
 const sameRaw = (job: client.RawJob): ServerRawJob => job;
 const sameCondition = (condition: PrinterCondition): client.PrinterCondition => condition;
 const sameConditionBack = (condition: client.PrinterCondition): PrinterCondition => condition;
-void [sameJob, sameJobBack, sameStatus, sameDocument, sameDocumentBack, samePrinters, sameRaw, sameCondition, sameConditionBack];
+const sameWaiting = (waiting: PrintWaiting): client.PrintWaiting => waiting;
+void [sameJob, sameJobBack, sameStatus, sameDocument, sameDocumentBack, samePrinters, sameRaw, sameCondition, sameConditionBack, sameWaiting];
 
 /** A browser on `site`, talking to Koshi webPrint that lets `allowed` print; `running: false` is none at all. */
-function browser({ site = SITE, allowed = [SITE], running = true, print, set = false }: { site?: string; allowed?: string[]; running?: boolean; print?: Printer['print']; set?: boolean } = {}) {
+function browser({
+  site = SITE,
+  allowed = [SITE],
+  running = true,
+  print,
+  set = false,
+  counter,
+}: { site?: string; allowed?: string[]; running?: boolean; print?: Printer['print']; set?: boolean; counter?: Partial<PrinterCondition> } = {}) {
   const sent = sentLists();
   const named = (name: string) => fakePrinter(name, sent, { print });
   // `set`: a receipt printer that takes ESC/POS with a cash drawer, and a label printer.
   const config = agentConfig.parse({ sites: allowed, ...(set ? { labels: { kind: 'windows', name: 'Label printer', language: 'zpl' } } : {}) });
   const handle = createHandler({
     state: agentState(config, undefined, {
-      printer: () => fakePrinter('Counter printer', sent, { print, escpos: set, drawer: set }),
+      printer: () => fakePrinter('Counter printer', sent, { print, escpos: set, drawer: set, condition: counter }),
       pages: () => fakePrinter('Office printer', sent),
       labels: () => fakePrinter('Label printer', sent, { language: 'zpl', condition: { ready: false, problems: ['ribbon-out'], jobs: null, message: 'Label printer is out of ribbon.' } }),
     }),
@@ -91,10 +100,18 @@ describe('the client', () => {
         labels: null,
       },
     });
-    await client.print(job, { fetch });
+    expect(await client.print(job, { fetch })).toEqual({ waiting: null });
     expect(printed).toHaveLength(1);
     expect(printed[0]!.title).toBe('Receipt 42');
     expect(printed[0]!.copies).toBe(1);
+  });
+
+  test('says when a job waits for a printer that cannot print yet', async () => {
+    const { fetch, printed } = browser({ counter: { ready: false, problems: ['offline'], message: 'Counter printer is offline: check that it is switched on and connected.' } });
+    const { waiting } = await client.print(job, { fetch });
+    expect(waiting?.problems).toEqual(['offline']);
+    expect(waiting?.message).toStartWith('Counter printer is offline');
+    expect(printed).toHaveLength(1);
   });
 
   test('tells Koshi webPrint still to connect from none at all', async () => {

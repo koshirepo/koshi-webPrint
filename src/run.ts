@@ -2,7 +2,7 @@
  * Running another program and reading what it says: CUPS's `lp` and `lpstat` on macOS and Linux,
  * the dialogs and launchers of the desktop.
  */
-import { PrintError } from './powershell';
+import { PrintError, finish } from './powershell';
 
 export interface RunOptions {
   timeoutMs?: number;
@@ -31,18 +31,9 @@ export async function runProgram(argv: readonly string[], options: RunOptions = 
   } catch {
     throw new PrintError(missing ?? `${argv[0]} could not be started.`);
   }
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    child.kill();
-  }, timeoutMs);
-  try {
-    const [out, err, code] = await Promise.all([new Response(child.stdout as ReadableStream).text(), new Response(child.stderr as ReadableStream).text(), child.exited]);
-    if (timedOut) throw new PrintError(`${stopped}: it took longer than ${Math.round(timeoutMs / 1000)} seconds.`);
-    return { out, err, code };
-  } finally {
-    clearTimeout(timer);
-  }
+  const result = await finish(child, timeoutMs);
+  if (!result) throw new PrintError(`${stopped}: it took longer than ${Math.round(timeoutMs / 1000)} seconds.`);
+  return result;
 }
 
 /** Runs a program and answers what it printed; a failure is said by its first error line. */

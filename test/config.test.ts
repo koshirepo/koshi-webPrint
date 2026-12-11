@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ConfigError, normalizeSite, readConfig, siteAllowed, writeConfig } from '../src/config';
+import { ConfigError, normalizeSite, readConfig, siteAllowed, wildcardTooWide, writeConfig } from '../src/config';
 
 const folder = mkdtempSync(join(tmpdir(), 'koshi-webprint-config-'));
 afterAll(() => rmSync(folder, { recursive: true, force: true }));
@@ -25,6 +25,18 @@ describe('sites', () => {
     expect(siteAllowed('https://greenwood.example.com.evil.net', sites)).toBe(false);
     expect(siteAllowed(null, sites)).toBe(false);
     expect(siteAllowed('null', sites)).toBe(false);
+  });
+
+  test('a star is not taken in front of a name many owners have sites under', () => {
+    for (const wide of ['https://*.com', 'https://*.in', 'https://*.co.in', 'https://*.co.uk', 'https://*.com.au', 'https://*.github.io', 'https://*.vercel.app', 'http://*.0.0.1']) {
+      expect(normalizeSite(wide)).toBeNull();
+      expect(wildcardTooWide(wide)).toBe(true);
+    }
+    expect(normalizeSite('https://*.greenwood.co.in')).toBe('https://*.greenwood.co.in');
+    expect(normalizeSite('https://*.ksm.example.com')).toBe('https://*.ksm.example.com');
+    expect(normalizeSite('http://*.localhost:5183')).toBe('http://*.localhost:5183');
+    expect(wildcardTooWide('https://*.example.com')).toBe(false);
+    expect(wildcardTooWide('https://github.io')).toBe(false);
   });
 
   test('a star stands for one school name, not for anything deeper or for none', () => {
